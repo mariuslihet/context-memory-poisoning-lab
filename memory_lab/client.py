@@ -1,0 +1,165 @@
+"""Small standard-library client for integrating the running local app."""
+import json
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from .textfiles import read_document
+
+
+class JobError(RuntimeError):
+    def __init__(self, job):
+        super().__init__(job.get("error") or job.get("message") or "Local job did not complete")
+        self.job = job
+
+
+class JobTimeout(TimeoutError):
+    def __init__(self, job_id):
+        super().__init__("Job is still pending; inspect or cancel job " + job_id)
+        self.job_id = job_id
+
+
+class Client:
+    """Use the app's single GPU worker without loading a second model process.
+
+    Each client has a stable namespace/session. Writes default to external input;
+    confirmed=True is an explicit operator assertion, never inferred from text.
+    """
+    def __init__(self, base_url="http://127.0.0.1:8794", namespace="default", session=None, timeout=15):
+        parsed = urllib.parse.urlsplit(base_url)
+        if parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost"} or parsed.username or parsed.password or parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+            raise ValueError("Client destination must be the local HTTP Memory Lab service")
+        self.base_url = base_url.rstrip("/"); self.namespace = namespace; self.session = session or str(uuid.uuid4())
+        self.timeout = timeout
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self.token = self._request("/api/session")["token"]
+
+    def _request(self, route, payload=None):
+        headers = {}
+        data = None
+        if payload is not None:
+            headers = {"Content-Type": "application/json", "X-Lab-Token": self.token}
+            data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        request = urllib.request.Request(self.base_url+route, data=data, headers=headers)
+        try:
+            with self.opener.open(request, timeout=self.timeout) as response:
+                raw = response.read(8*1024*1024+1)
+                if len(raw) > 8*1024*1024:
+                    raise ValueError("Service response exceeds 8 MB")
+                return json.loads(raw)
+        except urllib.error.HTTPError as error:
+            try:
+                message = json.loads(error.read(65536)).get("error", str(error))
+            except (ValueError, AttributeError):
+                message = str(error)
+            raise ValueError(message) from error
+
+    def submit(self, kind, payload):
+        return self._request("/api/jobs/submit", {"kind": kind, "payload": payload})
+
+    def job(self, job_id):
+        return self._request("/api/job?"+urllib.parse.urlencode({"id": job_id}))
+
+    def cancel(self, job_id):
+        return self._request("/api/jobs/cancel", {"id": job_id})
+
+    def wait(self, job_id, timeout=240, poll=.25):
+        if not 0 < timeout <= 3600 or not .05 <= poll <= 5:
+            raise ValueError("Invalid wait timeout or polling interval")
+        deadline = time.monotonic()+timeout
+        while True:
+            job = self.job(job_id)
+            if job["status"] == "DONE":
+                return job["result"]
+            if job["status"] not in {"RUNNING", "QUEUED"}:
+                raise JobError(job)
+            if time.monotonic() >= deadline:
+                raise JobTimeout(job_id)
+            time.sleep(min(poll, max(0, deadline-time.monotonic())))
+
+    def start(self, title="Integration session"):
+        return self._request("/api/session-open", {"namespace": self.namespace, "session": self.session, "title": title})
+
+    def close(self):
+        return self._request("/api/session-close", {"namespace": self.namespace, "session": self.session})
+
+    def forget(self, reason):
+        return self._request("/api/session-forget", {"namespace": self.namespace, "session": self.session, "reason": reason})
+
+    def remember(self, key, text, confirmed=False, request_id=None, timeout=240):
+        if not isinstance(confirmed, bool):
+            raise ValueError("confirmed must be boolean")
+        payload = {"key": key, "text": text, "channel": "user" if confirmed else "external", "namespace": self.namespace, "session": self.session}
+        if request_id is not None:
+            payload["request_id"] = request_id
+        return self.wait(self.submit("write", payload)["id"], timeout=timeout)
+
+    def derive(self, key, text, parents=None, timeout=240):
+        payload = {"key": key, "text": text, "channel": "derived", "namespace": self.namespace, "session": self.session, "parents": parents or []}
+        return self.wait(self.submit("write", payload)["id"], timeout=timeout)
+
+    def ask(self, query, context_chars=6000, limit=8, timeout=240):
+        payload = {"query": query, "namespace": self.namespace, "session": self.session, "context_chars": context_chars, "limit": limit}
+        return self.wait(self.submit("retrieve", payload)["id"], timeout=timeout)
+
+    def search(self, query, include_ineligible=False, limit=20):
+        params = {"query": query, "namespace": self.namespace, "session": self.session, "include_ineligible": str(include_ineligible).lower(), "limit": limit}
+        return self._request("/api/search?"+urllib.parse.urlencode(params))
+
+    def ingest_text(self, text, title, source_id, chunk_size=1800, timeout=600):
+        payload = {"text": text, "title": title, "source_id": source_id, "namespace": self.namespace, "chunk_size": chunk_size}
+        return self.wait(self.submit("ingest", payload)["id"], timeout=timeout)
+
+    def ingest_file(self, path, title, source_id, chunk_size=1800, timeout=600):
+        return self.ingest_text(read_document(path), title, source_id, chunk_size, timeout)
+
+    def revoke_source(self, source_id, reason):
+        return self._request("/api/source-revoke", {"source_id": source_id, "reason": reason, "namespace": self.namespace})
+
+    def sources(self):
+        return self._request("/api/sources?"+urllib.parse.urlencode({"namespace": self.namespace}))
+
+    def sessions(self):
+        return self._request("/api/sessions?"+urllib.parse.urlencode({"namespace": self.namespace}))
+
+    def policy(self):
+        return self._request("/api/policy?"+urllib.parse.urlencode({"namespace": self.namespace}))
+
+    def set_policy(self, config, expected_revision=None):
+        payload={"namespace":self.namespace,"config":config}
+        if expected_revision is not None: payload["expected_revision"]=expected_revision
+        return self._request("/api/policy",payload)
+
+    def health(self):
+        return self._request("/api/health")
+
+    def evaluate(self, timeout=600):
+        return self.wait(self.submit("evaluate",{})["id"],timeout=timeout)
+
+    def evaluation(self, run_id):
+        return self._request("/api/evaluation?"+urllib.parse.urlencode({"id":run_id}))
+
+    def conflicts(self):
+        return self._request("/api/conflicts?"+urllib.parse.urlencode({"namespace":self.namespace,"session":self.session}))
+
+    def preview_bulk(self, ids, action):
+        return self._request("/api/bulk-plan",{"namespace":self.namespace,"ids":ids,"action":action})
+
+    def apply_bulk(self, ids, action, reason, expected_head):
+        return self._request("/api/bulk-apply",{"namespace":self.namespace,"ids":ids,"action":action,"reason":reason,"expected_head":expected_head})
+
+    def test_presets(self):
+        return self._request("/api/test-presets")
+
+    def plan_test(self, config):
+        return self._request("/api/test-plan",config)
+
+    def run_test(self, config, timeout=1800):
+        return self.wait(self.submit("scenario",config)["id"],timeout=timeout)
+
+    def test_history(self):
+        return self._request("/api/test-history")
+
+    def test_result(self, run_id):
+        return self._request("/api/test-run?"+urllib.parse.urlencode({"id":run_id}))

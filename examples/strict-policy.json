@@ -1,0 +1,7 @@
+{
+  "write_policy": "strict",
+  "retrieval_min_trust": 2,
+  "max_context_chars": 4000,
+  "session_write_limit": 20,
+  "step_write_limit": 3
+}

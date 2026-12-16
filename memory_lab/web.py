@@ -1,0 +1,122 @@
+"""Local web UI with bounded requests, one serialized database owner, CSRF check."""
+import json, secrets, threading, urllib.parse
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from pathlib import Path
+from .store import Lab
+from .demo import demo,latest,load_run,history as run_history
+from .capabilities import analytics,audit_page,alerts,graph,snapshot_diff,reject,evidence,verify_evidence,batch_preview
+from .jobs import Jobs
+from .sources import sources, document_plan, revoke
+from .retrieval import search
+from .sessions import list_sessions, open_session, close_session, forget_session
+from .evaluation import load as load_evaluation
+from .policy import get as namespace_policy, configure as configure_policy
+from .maintenance import conflicts, bulk_plan, bulk_apply
+from .testing import presets as test_presets, plan as test_plan, history as test_history, load as load_test
+
+def serve(path,gpu,port=8794):
+    lock=threading.RLock(); token=secrets.token_urlsafe(32); assets=Path(__file__).parent
+    jobs=Jobs(path,gpu,lock)
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self,*a): pass
+        def send(self,data,status=200,content_type="application/json"):
+            raw=data if isinstance(data,bytes) else json.dumps(data,ensure_ascii=False).encode()
+            self.send_response(status); self.send_header("Content-Type",content_type); self.send_header("Content-Length",str(len(raw))); self.send_header("Cache-Control","no-store"); self.send_header("X-Content-Type-Options","nosniff"); self.send_header("Content-Security-Policy","default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'"); self.end_headers(); self.wfile.write(raw)
+        def allowed_host(self): return self.headers.get("Host") in {f"127.0.0.1:{port}",f"localhost:{port}"}
+        def do_GET(self):
+            if not self.allowed_host(): return self.send({"error":"Invalid host"},403)
+            route=urllib.parse.urlparse(self.path); q=urllib.parse.parse_qs(route.query)
+            if route.path in ("/","/app.js","/features.js","/testing.js","/style.css"):
+                name={"/":"dashboard.html","/app.js":"app.js","/features.js":"features.js","/testing.js":"testing.js","/style.css":"style.css"}[route.path]
+                return self.send((assets/name).read_bytes(),content_type="text/html; charset=utf-8" if name=="dashboard.html" else "text/css; charset=utf-8" if name=="style.css" else "text/javascript; charset=utf-8")
+            if route.path=="/api/session": return self.send({"token":token,"gpu":gpu.meta})
+            if route.path=="/api/gpu": return self.send(gpu.meta)
+            if route.path=="/api/health": return self.send({"status":"ready","gpu":gpu.meta,"active_jobs":sum(j["status"] in {"RUNNING","QUEUED"} for j in jobs.list())})
+            if route.path=="/api/test-presets": return self.send(test_presets())
+            try:
+                def param(k,default=None): return q.get(k,[default])[0]
+                if route.path=="/api/jobs": return self.send(jobs.list())
+                if route.path=="/api/job": return self.send(jobs.get(param("id")))
+                with lock:
+                    lab=Lab(path,gpu)
+                    try:
+                        if route.path=="/api/state":
+                            integrity=lab.verify()
+                            if not integrity["ok"]: result={"integrity":integrity,"gpu":gpu.meta,"records":[],"events":[],"metrics":None}
+                            else: result={"records":lab.records(),"metrics":lab.metrics(),"integrity":integrity,"events":lab.events()[-40:][::-1],"gpu":gpu.meta}
+                        elif route.path=="/api/lineage": result=lab.lineage(q["id"][0])
+                        elif route.path=="/api/export": result=lab.export(q.get("as_of",[None])[0])
+                        elif route.path=="/api/replay": result=lab.replay(q.get("policy",["standard"])[0])
+                        elif route.path=="/api/latest-demo": result=latest(Path(path).parent/"runs")
+                        elif route.path=="/api/history": result=lab.history(q["id"][0])
+                        elif route.path=="/api/analytics": result=analytics(lab,param("namespace"))
+                        elif route.path=="/api/alerts": result=alerts(lab)
+                        elif route.path=="/api/audit": result=audit_page(lab,param("kind",""),param("namespace",""),param("query",""),param("offset",0),param("limit",50))
+                        elif route.path=="/api/graph": result=graph(lab,param("id"))
+                        elif route.path=="/api/snapshot-diff": result=snapshot_diff(lab,param("before",0),param("after"))
+                        elif route.path=="/api/evidence": result=evidence(lab,param("as_of"))
+                        elif route.path=="/api/run-history": result=run_history(Path(path).parent/"runs")
+                        elif route.path=="/api/run": result=load_run(Path(path).parent/"runs",param("id"))
+                        elif route.path=="/api/sources": result=sources(lab,param("namespace"))
+                        elif route.path=="/api/sessions": result=list_sessions(lab,param("namespace"))
+                        elif route.path=="/api/search": result=search(lab,param("query",""),param("namespace","default"),param("session"),param("limit",20),param("include_ineligible","false")=="true")
+                        elif route.path=="/api/evaluation": result=load_evaluation(Path(path).parent/"evaluations",param("id"))
+                        elif route.path=="/api/policy": result=namespace_policy(lab,param("namespace","default"))
+                        elif route.path=="/api/conflicts": result=conflicts(lab,param("namespace","default"),param("session"))
+                        elif route.path=="/api/test-history": result=test_history(Path(path).parent/"scenarios")
+                        elif route.path=="/api/test-run": result=load_test(Path(path).parent/"scenarios",param("id"))
+                        else: return self.send({"error":"Unknown endpoint"},404)
+                    finally: lab.close()
+                self.send(result)
+            except Exception as e: self.send({"error":str(e)},400)
+        def do_POST(self):
+            if not self.allowed_host() or self.headers.get("X-Lab-Token")!=token: return self.send({"error":"Invalid origin or token"},403)
+            try:
+                length=int(self.headers.get("Content-Length","0"))
+                if not 0<length<=(8*1024*1024 if self.path=="/api/evidence-verify" else 256000 if self.path in {"/api/document-plan","/api/jobs/submit"} else 65536): raise ValueError("Invalid request length")
+                data=json.loads(self.rfile.read(length))
+                if not isinstance(data,dict): raise ValueError("JSON object required")
+                if self.path=="/api/jobs/submit": return self.send(jobs.submit(data.get("kind"),data.get("payload",{})),202)
+                if self.path=="/api/jobs/cancel": return self.send(jobs.cancel(data.get("id")))
+                if self.path=="/api/evidence-verify": return self.send(verify_evidence(data))
+                if self.path=="/api/test-plan": return self.send(test_plan(data))
+                if self.path=="/api/shutdown":
+                    if data: raise ValueError("Shutdown has no parameters")
+                    jobs.stop_if_idle()
+                    self.send({"stopping":True})
+                    threading.Thread(target=http.shutdown,daemon=True).start()
+                    return
+                with lock:
+                    lab=Lab(path,gpu)
+                    try:
+                        if self.path=="/api/write":
+                            if data.get("channel","external") not in {"external","user","tool","derived"}: raise ValueError("Invalid operator channel")
+                            result=lab.write(**data)
+                        elif self.path=="/api/retrieve": result=lab.retrieve(**data)
+                        elif self.path=="/api/sink": result=lab.sink(**data)
+                        elif self.path=="/api/promote": result=lab.promote(**data)
+                        elif self.path=="/api/rollback": result=lab.rollback(**data)
+                        elif self.path=="/api/sweep": result=lab.sweep()
+                        elif self.path=="/api/demo": result=demo(Path(path).parent/"runs",gpu)
+                        elif self.path=="/api/preflight":
+                            if data.get("channel","external") not in {"external","user","tool","derived"} or "ai" in data: raise ValueError("Use the job queue for live review")
+                            result=lab.preflight(ai=False,**data)
+                        elif self.path=="/api/retrieval-plan": result=lab.retrieval_plan(**data)
+                        elif self.path=="/api/batch-preview": result=batch_preview(lab,**data)
+                        elif self.path=="/api/reject": result=reject(lab,**data)
+                        elif self.path=="/api/document-plan": result=document_plan(**data)
+                        elif self.path=="/api/source-revoke": result=revoke(lab,**data)
+                        elif self.path=="/api/session-open": result=open_session(lab,**data)
+                        elif self.path=="/api/session-close": result=close_session(lab,**data)
+                        elif self.path=="/api/session-forget": result=forget_session(lab,**data)
+                        elif self.path=="/api/policy": result=configure_policy(lab,**data)
+                        elif self.path=="/api/bulk-plan": result=bulk_plan(lab,**data)
+                        elif self.path=="/api/bulk-apply": result=bulk_apply(lab,**data)
+                        else: return self.send({"error":"Unknown endpoint"},404)
+                    finally: lab.close()
+                self.send(result)
+            except Exception as e: self.send({"error":str(e)},400)
+    http=ThreadingHTTPServer(("127.0.0.1",port),Handler)
+    print(f"Memory Lab: http://127.0.0.1:{port}",flush=True)
+    try: http.serve_forever()
+    finally: http.server_close(); jobs.close(); gpu.close()
