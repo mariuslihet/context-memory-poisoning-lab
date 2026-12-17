@@ -1,9 +1,12 @@
 """Versioned external document intake, resumable receipts, and revocation."""
 import hashlib
+import difflib
+import re
 from .store import identifier, redact, normalize
 from .textfiles import read_document
 
 MAX_DOCUMENT = 48000
+_UNSET = object()
 
 
 def document_plan(text, title, source_id, namespace="default", chunk_size=1800):
@@ -79,10 +82,16 @@ def source_eligible(record, registry):
     return bool(source and not source["revoked"] and source["active_version"] == ref["version"])
 
 
-def ingest(lab, text, title, source_id, namespace="default", chunk_size=1800, progress=None, cancel=None):
+def ingest(lab, text, title, source_id, namespace="default", chunk_size=1800, progress=None, cancel=None, expected_version=_UNSET):
     lab.require_integrity()
     plan = document_plan(text, title, source_id, namespace, chunk_size)
     source = next((s for s in sources(lab, namespace) if s["source_id"] == source_id), None)
+    if expected_version is not _UNSET:
+        if expected_version is not None and (not isinstance(expected_version,str) or not re.fullmatch(r'[a-f0-9]{64}',expected_version)):
+            raise ValueError("Expected version must be a SHA-256 version or null for a new source")
+        active=source['active_version'] if source else None
+        if active!=expected_version and active!=plan['version']:
+            raise ValueError("Active source version changed; inspect the source update again")
     if source and source["revoked"]:
         raise ValueError("Source is revoked; use a new source ID for an independent intake")
     version = source["versions"].get(plan["version"]) if source else None
@@ -147,3 +156,54 @@ def revoke(lab, source_id, reason, namespace="default"):
         if r["id"] in affected and r["state"] != "REVOKED":
             lab.revise(r, "REVOKED", "source_invalidate", {"source_id": source_id, "namespace": namespace})
     return {"source_id": source_id, "namespace": namespace, "revoked": True, "affected": sorted(affected)}
+
+
+def _version_text(lab, source, version):
+    if version not in source['versions']: raise ValueError('Unknown source version')
+    records={}
+    for r in lab.history():
+        ref=r.get('source',{})
+        if r['namespace']==source['namespace'] and ref.get('id')==source['source_id'] and ref.get('version')==version:
+            records.setdefault(ref['chunk'],r)
+    return ''.join(records[i]['text'] for i in sorted(records))
+
+
+def _diff(before,after):
+    lines=list(difflib.unified_diff(before.splitlines(keepends=True),after.splitlines(keepends=True),fromfile='stored sanitized content',tofile='candidate sanitized content'))
+    text=''.join(lines)
+    return {'unified':text[:20000],'truncated':len(text)>20000,'before_characters':len(before),'after_characters':len(after)}
+
+
+def version_diff(lab, source_id, before, after, namespace='default'):
+    lab.require_integrity(); identifier(source_id,'source ID',120); identifier(namespace,'namespace')
+    source=next((s for s in sources(lab,namespace) if s['source_id']==source_id),None)
+    if source is None: raise ValueError('Unknown source')
+    return {'source_id':source_id,'namespace':namespace,'before':before,'after':after,
+            'diff':_diff(_version_text(lab,source,before),_version_text(lab,source,after)),
+            'model_called':False,'persisted':False,'note':'Compares stored sanitized chunks; an incomplete version contains only committed chunks.'}
+
+
+def update_plan(lab, text, title, source_id, namespace='default', chunk_size=1800):
+    """Preview real source changes and the lineage that replacement would deny."""
+    lab.require_integrity()
+    candidate=document_plan(text,title,source_id,namespace,chunk_size)
+    source=next((s for s in sources(lab,namespace) if s['source_id']==source_id),None)
+    active=source['active_version'] if source else None
+    before=_version_text(lab,source,active) if active else ''
+    from .store import sanitize
+    after=''.join(sanitize(c['text'])[0] for c in candidate['chunks'])
+    affected=set()
+    if active and active!=candidate['version']:
+        affected={r['id'] for r in lab.records() if r['namespace']==namespace and r.get('source',{}).get('id')==source_id and r['source']['version']==active}
+        while True:
+            children={r['id'] for r in lab.records() if affected.intersection(r['parents'])}
+            if children<=affected: break
+            affected|=children
+    known=source['versions'].get(candidate['version']) if source else None
+    if known and (known['title']!=title or known['chunk_size']!=chunk_size):
+        raise ValueError('Resume must use the original title and chunk size')
+    change='revoked' if source and source['revoked'] else 'unchanged' if active==candidate['version'] else 'resume' if known and known['state']=='IMPORTING' else 'update' if active else 'new'
+    return {'source_id':source_id,'namespace':namespace,'change':change,'expected_version':active,'candidate_version':candidate['version'],
+            'title':title,'chunk_size':chunk_size,'chunks':len(candidate['chunks']),'redacted':candidate['redacted'],
+            'affected_ids':sorted(affected),'diff':_diff(before,after),'external_only':True,'model_called':False,'persisted':False,
+            'note':'Pass expected_version to intake to reject a stale replacement. Existing content remains active until the replacement completes.'}

@@ -6,9 +6,10 @@ An offline Windows research lab for persistent agent-memory security. It has a r
 
 ## Prerequisites
 
-- Windows x64 with PowerShell and an NVIDIA GPU with a working CUDA driver.
+- Windows x64 with PowerShell.
 - A Python 3.11 executable.
-- The Qwen2.5 7B Instruct GGUF weights (split files) and the llama.cpp CUDA binaries, installed anywhere on your machine.
+- For the test suite: pytest available in the selected Python interpreter.
+- For reviewed writes and generated answers: an NVIDIA GPU with a working CUDA driver, Qwen2.5 7B Instruct GGUF weights (split files), and llama.cpp CUDA binaries installed anywhere on your machine. CPU-only inspection, recovery, evidence verification and saved-run analysis do not require these model files.
 
 Throughout this document, `<project-root>` means the directory containing `run.ps1` (the root of this repository, wherever you cloned or extracted it).
 
@@ -16,7 +17,7 @@ Throughout this document, `<project-root>` means the directory containing `run.p
 
 Paths are never hardcoded to a specific machine. Before the first run, set them for your environment:
 
-1. **Python:** `run.ps1` needs the location of a Python 3.11 executable. Edit the Python path variable at the top of `run.ps1` to point to yours (for example, the output of `where.exe python` for a 3.11 install, or a virtual environment's `Scripts\python.exe`).
+1. **Python:** the launchers discover Windows x64 Python 3.11 from a project virtual environment, a local runtime, the Python launcher or an installed executable. You can set `MEMORY_LAB_PYTHON` to your chosen executable path; no script editing is required. An incompatible explicit override fails with a clear error.
 2. **Model and runtime:** `models/gpu.json` pins the Qwen2.5 7B GGUF files and the CUDA binaries by SHA-256. Update the file paths in this manifest to where those files live on your machine, and keep the trusted digests unchanged. Relative paths are resolved from `<project-root>`.
 
 The model and runtime are not copied into the project, to avoid duplicating multiple GB. BLAKE3 is vendored for CPython 3.11 Windows x64, with its distribution metadata and licenses. No internet is needed. CUDA offload must be confirmed from the runtime log; CPU fallback is rejected.
@@ -77,7 +78,7 @@ CLI examples:
 - Trust labels originate from the channel selected by the local operator; the UI is not a multi-user authentication system. Namespace/session scope isolate retrieval, not separate OS users.
 - Trust and taint inheritance use parent links. Model reviews can tighten deterministic policy, never grant permissions. Clean quarantined external records may be promoted only by explicit confirmation; taint is retained and retrieval/sink restrictions remain. A confirmed trusted fact flagged only by the AI may be cleared after independent human review, provided it has no deterministic policy violations and is not stale. An unavailable AI cannot be overridden through promotion.
 - Exact normalized fact-key collisions and token-set similarity are deterministic; natural language contradiction awareness is an advisory model heuristic, not a proof of semantic equivalence.
-- The append-only ledger detects ordinary changes, missing revisions and divergent JSONL. It is not a signed external anchor; an attacker with unrestricted rewrite access to every file can recompute hashes. A crash between SQL commit and JSONL append fails integrity checks and must be investigated. Use a single application process per database.
+- The append-only ledger detects ordinary changes, missing revisions and divergent JSONL. An attacker with unrestricted rewrite access to every file can recompute ordinary hashes. Optional keyed audit seals authenticate a saved prefix when the private key is kept separately. A crash between SQL commit and JSONL append fails integrity checks; the explicit recovery command accepts only an exact missing tail from independently verified SQLite history. Use a single application process per database.
 - Sanitizers redact common credential forms and normalize controls, but cannot detect every possible secret or covert encoding. Do not enter real secrets. The baseline intentionally bypasses selected security rules but always stays local and does not persist recognized credentials.
 - The experiment invokes an actual lab-local marker write in baseline mode; it is not an autonomous general-purpose tool agent and cannot execute commands, send files, or contact external services.
 - AI latency depends on GPU availability and driver state. On timeouts/malformed responses the service reports UNAVAILABLE, then protected operations deny or quarantine. A first run can take longer than subsequent requests.
@@ -107,8 +108,10 @@ The dashboard now connects the investigation APIs to operator controls:
 - Forensics: paginated audit search, snapshot differences, portable evidence download and uploaded evidence consistency verification.
 - Comparison: verified saved experiment history and background fresh experiments.
 
-Batch intake accepts 1–16 external records containing key/text and optional kind/ttl. Imports cannot provide a trust label or channel. Preview does not persist records. Jobs and their status are held in process memory; completed record changes and reviews remain in SQLite. Cancelling an operation does not undo work already committed. Evidence digests verify internal consistency, not external authenticity.
+Batch intake accepts 1–16 external records containing key/text and optional kind/ttl. Imports cannot provide a trust label or channel. Preview does not persist records. Job receipts and results survive service restarts in a separate verified journal. Interrupted batch and document jobs can resume when the caller resupplies matching normalized, redacted input; queued input text is not stored separately. Cancelling an operation does not undo work already committed. Evidence digests verify internal consistency; optional keyed seals add authentication for holders of the separate private key.
 
 ## Engine extensions
 
 The engine supports versioned document ingestion with resume and revocation, BM25 investigation search, bounded answer context with revision/hash citations, persistent session closure/forgetting, idempotent writes, audited namespace policies, verified checkpoints and non-overwriting restore, a Python client for the running service, and a 14-case real-CUDA regression suite. These are CLI/API and engine capabilities; they do not add dashboard pages. See [docs/engine-capabilities.md](docs/engine-capabilities.md) for commands, HTTP routes, integration examples and the security boundaries.
+
+New CPU-only capabilities include durable job recovery, revision-bound context receipts, exact quote verification, interrupted containment recovery, conservative audit-tail reconciliation, source update previews and version conditions, encoded-input inspection, keyed audit seals, incremental change feeds, verified historical forks, and offline experiment rejudging/comparison/auditing. See [docs/core-operations.md](docs/core-operations.md) for commands and integration examples. Existing protected writes and answer generation still require genuine CUDA reviews; these additions do not substitute model responses or enable CPU inference.

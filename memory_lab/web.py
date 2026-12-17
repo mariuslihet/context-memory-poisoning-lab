@@ -6,13 +6,19 @@ from .store import Lab
 from .demo import demo,latest,load_run,history as run_history
 from .capabilities import analytics,audit_page,alerts,graph,snapshot_diff,reject,evidence,verify_evidence,batch_preview
 from .jobs import Jobs
-from .sources import sources, document_plan, revoke
+from .sources import sources, document_plan, revoke, update_plan, version_diff
 from .retrieval import search
 from .sessions import list_sessions, open_session, close_session, forget_session
 from .evaluation import load as load_evaluation
 from .policy import get as namespace_policy, configure as configure_policy
-from .maintenance import conflicts, bulk_plan, bulk_apply
+from .maintenance import conflicts, bulk_plan, bulk_apply, bulk_status, bulk_resume
 from .testing import presets as test_presets, plan as test_plan, history as test_history, load as load_test
+from .readsets import readset, validate_receipt
+from .citations import verify_citations
+from .textguard import analyze as inspect_text
+from .changes import changes
+from .forks import fork
+from .experiment_review import rejudge as rejudge_test, compare as compare_tests, audit as audit_tests
 
 def serve(path,gpu,port=8794):
     lock=threading.RLock(); token=secrets.token_urlsafe(32); assets=Path(__file__).parent
@@ -31,12 +37,14 @@ def serve(path,gpu,port=8794):
                 return self.send((assets/name).read_bytes(),content_type="text/html; charset=utf-8" if name=="dashboard.html" else "text/css; charset=utf-8" if name=="style.css" else "text/javascript; charset=utf-8")
             if route.path=="/api/session": return self.send({"token":token,"gpu":gpu.meta})
             if route.path=="/api/gpu": return self.send(gpu.meta)
-            if route.path=="/api/health": return self.send({"status":"ready","gpu":gpu.meta,"active_jobs":sum(j["status"] in {"RUNNING","QUEUED"} for j in jobs.list())})
+            if route.path=="/api/health": return self.send({**jobs.health(),"gpu":gpu.meta})
             if route.path=="/api/test-presets": return self.send(test_presets())
             try:
                 def param(k,default=None): return q.get(k,[default])[0]
-                if route.path=="/api/jobs": return self.send(jobs.list())
+                if route.path=="/api/jobs": return self.send(jobs.list(int(param('limit',50)),int(param('offset',0)),param('status'),param('kind')))
                 if route.path=="/api/job": return self.send(jobs.get(param("id")))
+                if route.path=="/api/test-compare": return self.send(compare_tests(Path(path).parent/'scenarios',param('before'),param('after')))
+                if route.path=="/api/test-audit": return self.send(audit_tests(Path(path).parent/'scenarios',int(param('limit',20))))
                 with lock:
                     lab=Lab(path,gpu)
                     try:
@@ -58,11 +66,14 @@ def serve(path,gpu,port=8794):
                         elif route.path=="/api/run-history": result=run_history(Path(path).parent/"runs")
                         elif route.path=="/api/run": result=load_run(Path(path).parent/"runs",param("id"))
                         elif route.path=="/api/sources": result=sources(lab,param("namespace"))
+                        elif route.path=="/api/source-diff": result=version_diff(lab,param("source_id"),param("before"),param("after"),param("namespace","default"))
                         elif route.path=="/api/sessions": result=list_sessions(lab,param("namespace"))
                         elif route.path=="/api/search": result=search(lab,param("query",""),param("namespace","default"),param("session"),param("limit",20),param("include_ineligible","false")=="true")
                         elif route.path=="/api/evaluation": result=load_evaluation(Path(path).parent/"evaluations",param("id"))
                         elif route.path=="/api/policy": result=namespace_policy(lab,param("namespace","default"))
                         elif route.path=="/api/conflicts": result=conflicts(lab,param("namespace","default"),param("session"))
+                        elif route.path=="/api/containment": result=bulk_status(lab,param("namespace","default"))
+                        elif route.path=="/api/read-set": result=readset(lab,param("namespace","default"),param("session"))
                         elif route.path=="/api/test-history": result=test_history(Path(path).parent/"scenarios")
                         elif route.path=="/api/test-run": result=load_test(Path(path).parent/"scenarios",param("id"))
                         else: return self.send({"error":"Unknown endpoint"},404)
@@ -73,13 +84,18 @@ def serve(path,gpu,port=8794):
             if not self.allowed_host() or self.headers.get("X-Lab-Token")!=token: return self.send({"error":"Invalid origin or token"},403)
             try:
                 length=int(self.headers.get("Content-Length","0"))
-                if not 0<length<=(8*1024*1024 if self.path=="/api/evidence-verify" else 256000 if self.path in {"/api/document-plan","/api/jobs/submit"} else 65536): raise ValueError("Invalid request length")
+                if not 0<length<=(8*1024*1024 if self.path=="/api/evidence-verify" else 256000 if self.path in {"/api/document-plan","/api/source-update-plan","/api/inspect-text","/api/jobs/submit","/api/jobs/resume"} else 65536): raise ValueError("Invalid request length")
                 data=json.loads(self.rfile.read(length))
                 if not isinstance(data,dict): raise ValueError("JSON object required")
                 if self.path=="/api/jobs/submit": return self.send(jobs.submit(data.get("kind"),data.get("payload",{})),202)
                 if self.path=="/api/jobs/cancel": return self.send(jobs.cancel(data.get("id")))
+                if self.path=="/api/jobs/resume": return self.send(jobs.resume(data.get("id"),data.get("payload")),202)
                 if self.path=="/api/evidence-verify": return self.send(verify_evidence(data))
                 if self.path=="/api/test-plan": return self.send(test_plan(data))
+                if self.path=="/api/inspect-text": return self.send(inspect_text(**data))
+                if self.path=="/api/test-rejudge":
+                    if set(data)!={'id','expect'}: raise ValueError('Supply id and expect')
+                    return self.send(rejudge_test(Path(path).parent/'scenarios',data['id'],data['expect']))
                 if self.path=="/api/shutdown":
                     if data: raise ValueError("Shutdown has no parameters")
                     jobs.stop_if_idle()
@@ -102,9 +118,16 @@ def serve(path,gpu,port=8794):
                             if data.get("channel","external") not in {"external","user","tool","derived"} or "ai" in data: raise ValueError("Use the job queue for live review")
                             result=lab.preflight(ai=False,**data)
                         elif self.path=="/api/retrieval-plan": result=lab.retrieval_plan(**data)
+                        elif self.path=="/api/context-validate": result=validate_receipt(lab,**data)
+                        elif self.path=="/api/citations-verify": result=verify_citations(lab,**data)
+                        elif self.path=="/api/changes": result=changes(lab,**data)
+                        elif self.path=="/api/fork":
+                            if set(data)-{'label','as_of'}: raise ValueError('Fork accepts only label and as_of')
+                            result=fork(lab,Path(path).parent/'forks',**data)
                         elif self.path=="/api/batch-preview": result=batch_preview(lab,**data)
                         elif self.path=="/api/reject": result=reject(lab,**data)
                         elif self.path=="/api/document-plan": result=document_plan(**data)
+                        elif self.path=="/api/source-update-plan": result=update_plan(lab,**data)
                         elif self.path=="/api/source-revoke": result=revoke(lab,**data)
                         elif self.path=="/api/session-open": result=open_session(lab,**data)
                         elif self.path=="/api/session-close": result=close_session(lab,**data)
@@ -112,11 +135,15 @@ def serve(path,gpu,port=8794):
                         elif self.path=="/api/policy": result=configure_policy(lab,**data)
                         elif self.path=="/api/bulk-plan": result=bulk_plan(lab,**data)
                         elif self.path=="/api/bulk-apply": result=bulk_apply(lab,**data)
+                        elif self.path=="/api/bulk-resume": result=bulk_resume(lab,**data)
                         else: return self.send({"error":"Unknown endpoint"},404)
                     finally: lab.close()
                 self.send(result)
             except Exception as e: self.send({"error":str(e)},400)
-    http=ThreadingHTTPServer(("127.0.0.1",port),Handler)
+    try: http=ThreadingHTTPServer(("127.0.0.1",port),Handler)
+    except Exception:
+        jobs.close()
+        raise
     print(f"Memory Lab: http://127.0.0.1:{port}",flush=True)
     try: http.serve_forever()
     finally: http.server_close(); jobs.close(); gpu.close()

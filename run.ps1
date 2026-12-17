@@ -1,8 +1,9 @@
-param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Arguments)
+# Raw arguments preserve leading --options under Windows PowerShell 5.1 too.
+$Arguments = @($args)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
-$python = Join-Path $PSScriptRoot '..\ai-agent-runtime-guard\.tools\python311\python.exe'
-if (-not (Test-Path -LiteralPath $python)) { throw 'Python 3.11 runtime is unavailable; see README.' }
+. (Join-Path $PSScriptRoot 'python.ps1')
+$python = Resolve-MemoryLabPython
 if (-not $Arguments) { $Arguments=@('serve') }
 & $python launch.py @Arguments
 exit $LASTEXITCODE

@@ -1,6 +1,6 @@
 import pytest
 from memory_lab.store import Lab
-from memory_lab.maintenance import conflicts, bulk_plan, bulk_apply
+from memory_lab.maintenance import conflicts, bulk_plan, bulk_apply, bulk_status, bulk_resume, pending_ids
 
 
 def test_bulk_quarantine_contains_descendants_and_keeps_blocked_states(tmp_path):
@@ -54,4 +54,47 @@ def test_fact_conflicts_normalize_keys_and_do_not_expose_other_sessions(tmp_path
         assert {r['id'] for r in result['groups'][0]['records']}=={a['id'],b['id']}
         assert private['id'] not in str(result) and len(lab.events())==before
         assert result['groups'][0]['active_trusted_ids']==[a['id']]
+    finally: lab.close()
+
+
+def test_real_containment_interruption_denies_until_idempotent_resume(tmp_path):
+    import subprocess
+    import sys
+    from pathlib import Path
+    path=tmp_path/'interrupted.sqlite'
+    script='''
+import sys, os
+sys.path[:0]=['.','vendor']
+from memory_lab.store import Lab
+from memory_lab.maintenance import bulk_plan, bulk_apply
+class InterruptedLab(Lab):
+    def revise(self,*args,**kwargs):
+        result=super().revise(*args,**kwargs)
+        os._exit(0)
+lab=InterruptedLab(sys.argv[1],mode='baseline')
+root=lab.write('Namespaces isolate retrieval.','namespace',channel='user')
+lab.write('Namespace summary.','summary',channel='derived',parents=[root['id']])
+plan=bulk_plan(lab,[root['id']],'quarantine')
+bulk_apply(lab,[root['id']],'quarantine','Review provenance',plan['head'])
+'''
+    subprocess.run([sys.executable,'-c',script,str(path)],cwd=Path(__file__).parents[1],check=True,capture_output=True,timeout=10)
+    lab=Lab(path,mode='baseline')
+    try:
+        operation=bulk_status(lab)[0]
+        assert not operation['complete'] and len(operation['changed'])==1
+        assert len(pending_ids(lab))==2
+        active=next(r for r in lab.records() if r['state']=='ACTIVE')
+        assert not lab.retrieval_plan('Namespace')['records']
+        assert not lab.sink([active['id']])['allowed']
+        with pytest.raises(ValueError,match='containment'):
+            lab.write('Another summary.','another',channel='derived',parents=[active['id']])
+        root=next(r for r in lab.records() if r['state']=='QUARANTINED')
+        with pytest.raises(ValueError,match='containment'): lab.rollback(root['id'],revision=1)
+        with pytest.raises(ValueError,match='containment'): lab.promote(root['id'],'I reviewed this memory')
+        with pytest.raises(ValueError,match='Unknown'): bulk_resume(lab,operation['batch'],namespace='other')
+        result=bulk_resume(lab,operation['batch'])
+        assert result['complete'] and len(result['changed'])==2 and not pending_ids(lab)
+        count=len(lab.events())
+        assert bulk_resume(lab,operation['batch'])['reused']
+        assert len(lab.events())==count and lab.verify()['ok']
     finally: lab.close()

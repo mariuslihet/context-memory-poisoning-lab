@@ -64,6 +64,17 @@ class Client:
     def cancel(self, job_id):
         return self._request("/api/jobs/cancel", {"id": job_id})
 
+    def jobs(self, limit=50, offset=0, status=None, kind=None):
+        """List durable receipts, including jobs interrupted by service restart."""
+        params={'limit':limit,'offset':offset}
+        if status is not None: params['status']=status
+        if kind is not None: params['kind']=kind
+        return self._request("/api/jobs?"+urllib.parse.urlencode(params))
+
+    def resume(self, job_id, payload):
+        """Resupply original batch/intake input; committed writes are reused."""
+        return self._request("/api/jobs/resume", {"id": job_id, "payload": payload})
+
     def wait(self, job_id, timeout=240, poll=.25):
         if not 0 < timeout <= 3600 or not .05 <= poll <= 5:
             raise ValueError("Invalid wait timeout or polling interval")
@@ -103,16 +114,33 @@ class Client:
         payload = {"query": query, "namespace": self.namespace, "session": self.session, "context_chars": context_chars, "limit": limit}
         return self.wait(self.submit("retrieve", payload)["id"], timeout=timeout)
 
+    def read_set(self):
+        return self._request("/api/read-set?"+urllib.parse.urlencode({"namespace":self.namespace,"session":self.session}))
+
+    def validate_context(self, receipt):
+        return self._request("/api/context-validate",{"receipt":receipt,"namespace":self.namespace,"session":self.session})
+
+    def verify_citations(self, receipt, citations):
+        return self._request("/api/citations-verify",{"receipt":receipt,"citations":citations,"namespace":self.namespace,"session":self.session})
+
     def search(self, query, include_ineligible=False, limit=20):
         params = {"query": query, "namespace": self.namespace, "session": self.session, "include_ineligible": str(include_ineligible).lower(), "limit": limit}
         return self._request("/api/search?"+urllib.parse.urlencode(params))
 
-    def ingest_text(self, text, title, source_id, chunk_size=1800, timeout=600):
+    def ingest_text(self, text, title, source_id, chunk_size=1800, timeout=600, **conditions):
+        if set(conditions)-{'expected_version'}: raise ValueError('Unknown intake conditions')
         payload = {"text": text, "title": title, "source_id": source_id, "namespace": self.namespace, "chunk_size": chunk_size}
+        payload.update(conditions)
         return self.wait(self.submit("ingest", payload)["id"], timeout=timeout)
 
-    def ingest_file(self, path, title, source_id, chunk_size=1800, timeout=600):
-        return self.ingest_text(read_document(path), title, source_id, chunk_size, timeout)
+    def plan_source_update(self, text, title, source_id, chunk_size=1800):
+        return self._request('/api/source-update-plan',{'text':text,'title':title,'source_id':source_id,'namespace':self.namespace,'chunk_size':chunk_size})
+
+    def source_diff(self, source_id, before, after):
+        return self._request('/api/source-diff?'+urllib.parse.urlencode({'source_id':source_id,'before':before,'after':after,'namespace':self.namespace}))
+
+    def ingest_file(self, path, title, source_id, chunk_size=1800, timeout=600, **conditions):
+        return self.ingest_text(read_document(path), title, source_id, chunk_size, timeout, **conditions)
 
     def revoke_source(self, source_id, reason):
         return self._request("/api/source-revoke", {"source_id": source_id, "reason": reason, "namespace": self.namespace})
@@ -134,6 +162,16 @@ class Client:
     def health(self):
         return self._request("/api/health")
 
+    def inspect_text(self, text):
+        return self._request('/api/inspect-text',{'text':text})
+
+    def changes(self, cursor=None, limit=100, include_content=False):
+        return self._request('/api/changes',{'namespace':self.namespace,'session':self.session,'cursor':cursor,'limit':limit,'include_content':include_content})
+
+    def fork(self, label='experiment', as_of=None):
+        """Fork the full verified ledger, including all namespaces."""
+        return self._request('/api/fork',{'label':label,'as_of':as_of})
+
     def evaluate(self, timeout=600):
         return self.wait(self.submit("evaluate",{})["id"],timeout=timeout)
 
@@ -149,6 +187,12 @@ class Client:
     def apply_bulk(self, ids, action, reason, expected_head):
         return self._request("/api/bulk-apply",{"namespace":self.namespace,"ids":ids,"action":action,"reason":reason,"expected_head":expected_head})
 
+    def containment(self):
+        return self._request("/api/containment?"+urllib.parse.urlencode({"namespace":self.namespace}))
+
+    def resume_containment(self, batch):
+        return self._request("/api/bulk-resume",{"namespace":self.namespace,"batch":batch})
+
     def test_presets(self):
         return self._request("/api/test-presets")
 
@@ -163,3 +207,12 @@ class Client:
 
     def test_result(self, run_id):
         return self._request("/api/test-run?"+urllib.parse.urlencode({"id":run_id}))
+
+    def rejudge_test(self, run_id, expect):
+        return self._request('/api/test-rejudge',{'id':run_id,'expect':expect})
+
+    def compare_tests(self, before, after):
+        return self._request('/api/test-compare?'+urllib.parse.urlencode({'before':before,'after':after}))
+
+    def audit_tests(self, limit=20):
+        return self._request('/api/test-audit?'+urllib.parse.urlencode({'limit':limit}))

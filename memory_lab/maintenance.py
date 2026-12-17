@@ -53,10 +53,56 @@ def bulk_apply(lab, ids, action, reason, expected_head, namespace="default"):
     if not isinstance(expected_head,str) or expected_head!=plan["head"]: raise ValueError("Ledger changed; preview the bulk action again")
     batch=uid()
     lab.event("bulk_begin",{"batch":batch,"namespace":namespace,"action":action,"reason":redact(reason),"ids":ids,"affected":[r["id"] for r in plan["affected"]]})
-    changed=[]
-    for target in plan["affected"]:
-        r=lab.get(target["id"])
-        revised=lab.revise(r,target["after"],"bulk_revision",{"batch":batch,"namespace":namespace,"action":action,"reason":redact(reason)})
+    return bulk_resume(lab,batch,namespace)
+
+
+def bulk_status(lab, namespace="default"):
+    """List durable containment operations, including interrupted cascades."""
+    lab.require_integrity(); identifier(namespace,"namespace")
+    batches={}
+    for event in lab.events():
+        data=event["data"]
+        if data.get("namespace")!=namespace: continue
+        if event["kind"]=="bulk_begin":
+            batches[data["batch"]]={**data,"started":event["time"],"complete":False,"changed":[]}
+        elif event["kind"]=="bulk_revision" and data.get("batch") in batches:
+            r=event["revision"]
+            batches[data["batch"]]["changed"].append({"id":r["id"],"revision":r["rev"],"state":r["state"]})
+        elif event["kind"]=="bulk_complete" and data.get("batch") in batches:
+            batches[data["batch"]].update(complete=True,head=event["hash"],ended=event["time"])
+    for batch in batches.values():
+        done={r["id"] for r in batch["changed"]}
+        batch["pending_ids"]=[] if batch["complete"] else [mid for mid in batch["affected"] if mid not in done]
+    return list(batches.values())
+
+
+def pending_ids(lab):
+    """A durable deny precedes cascading revisions and survives process death."""
+    pending={}
+    for event in lab.events():
+        data=event["data"]
+        if event["kind"]=="bulk_begin": pending[data["batch"]]=set(data["affected"])
+        elif event["kind"]=="bulk_complete": pending.pop(data["batch"],None)
+    return set().union(*pending.values()) if pending else set()
+
+
+def bulk_resume(lab, batch, namespace="default"):
+    lab.require_integrity(); identifier(batch,"batch ID"); identifier(namespace,"namespace")
+    operation=next((b for b in bulk_status(lab,namespace) if b["batch"]==batch),None)
+    if operation is None: raise ValueError("Unknown containment batch in this namespace")
+    if operation["complete"]:
+        return {"batch":batch,"action":operation["action"],"complete":True,"changed":operation["changed"],"head":operation["head"],"persisted":True,"reused":True}
+    action=operation["action"]; reason=operation["reason"]
+    state="QUARANTINED" if action=="quarantine" else "ROLLED_BACK"
+    changed=list(operation["changed"]); completed={r["id"] for r in changed}
+    for mid in operation["affected"]:
+        if mid in completed: continue
+        r=lab.get(mid)
+        if r["namespace"]!=namespace: raise ValueError("Containment target namespace mismatch")
+        # A retry cannot reopen rejected, revoked, forgotten or expired data.
+        allowed={"ACTIVE"} if action=="quarantine" else {"ACTIVE","QUARANTINED","BLOCKED","REJECTED"}
+        if r["state"] not in allowed: continue
+        revised=lab.revise(r,state,"bulk_revision",{"batch":batch,"namespace":namespace,"action":action,"reason":reason})
         changed.append({"id":revised["id"],"revision":revised["rev"],"state":revised["state"]})
     end=lab.event("bulk_complete",{"batch":batch,"namespace":namespace,"action":action,"changed":len(changed)})
-    return {"batch":batch,"action":action,"complete":True,"changed":changed,"head":end["hash"],"persisted":True}
+    return {"batch":batch,"action":action,"complete":True,"changed":changed,"head":end["hash"],"persisted":True,"reused":False}

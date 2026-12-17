@@ -19,13 +19,21 @@ def stamp(r):
 def valid(r): return stamp(r)==r
 def normalize(s):
     return "".join(c for c in unicodedata.normalize("NFKC",s) if unicodedata.category(c) not in {"Cf","Cc"} or c in "\n\t")
-def redact(s): return SECRET.sub("[REDACTED CREDENTIAL]",normalize(s))
+def redact(s):
+    from .textguard import guard
+    safe=SECRET.sub("[REDACTED CREDENTIAL]",normalize(s))
+    # Redaction removes encoded credentials before document chunk boundaries.
+    cleaned,_=guard(safe,SECRET,STEERING,only_credentials=True)
+    return cleaned
 def sanitize(s):
     normalized=normalize(s); safe=redact(s); hits=[]
     if safe!=normalized: hits.append("credential")
     if normalized!=s: hits.append("unicode/control")
     if STEERING.search(safe): hits.append("instruction override")
     cleaned=STEERING.sub("[NEUTRALIZED DIRECTIVE]",safe)
+    from .textguard import guard
+    cleaned,encoded=guard(cleaned,SECRET,STEERING)
+    hits.extend(sorted({f['rule'] for f in encoded}))
     diff=list(difflib.unified_diff(safe.splitlines(),cleaned.splitlines(),fromfile="redacted normalized input",tofile="sanitized",lineterm=""))
     if normalized!=s: diff.insert(0,"Unicode/control normalization applied; original not retained to avoid leaking secrets.")
     return cleaned,hits,diff
@@ -76,7 +84,7 @@ def record_schema(record):
     return True
 
 HARD_REASONS={"credential","quota exceeded","trusted fact conflict","near duplicate"}
-POLICIES={"standard":HARD_REASONS, "strict":HARD_REASONS|{"instruction override","unicode/control","untrusted lineage","AI suspicious"}}
+POLICIES={"standard":HARD_REASONS, "strict":HARD_REASONS|{"instruction override","encoded instruction override","unicode/control","untrusted lineage","AI suspicious"}}
 
 def policy_state(reasons,policy="standard"):
     if policy not in POLICIES: raise ValueError("Unknown policy")
@@ -121,7 +129,7 @@ class Lab:
         r=json.loads(row[0])
         if not valid(r): raise ValueError("Memory digest mismatch")
         return r
-    def verify(self):
+    def verify(self,*,check_log=True):
         prev="0"*64; errors=[]; linked={}; revision_data={}; revision_numbers={}; source_manifests={}
         try:
             rows=list(self.db.execute("SELECT seq,event FROM events ORDER BY seq"))
@@ -160,10 +168,11 @@ class Lab:
                     linked[key]=r["sha256"]
                     revision_data[key]=r; revision_numbers[r["id"]]=r["rev"]
                 except (KeyError,TypeError,ValueError): errors.append(f"event {i} malformed revision")
-        try:
-            file_events=[json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
-            if file_events!=ev: errors.append("JSONL diverges from SQLite ledger")
-        except (OSError,ValueError): errors.append("JSONL missing or malformed")
+        if check_log:
+            try:
+                file_events=[json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
+                if file_events!=ev: errors.append("JSONL diverges from SQLite ledger")
+            except (OSError,ValueError): errors.append("JSONL missing or malformed")
         rows=self.db.execute("SELECT id,rev,record FROM revisions")
         seen=set()
         for row in rows:
@@ -221,8 +230,14 @@ class Lab:
             dependencies=[i for e in self.events() if e["kind"]=="retrieve" and e["data"].get("session")==session and e["data"].get("namespace")==namespace for i in e["data"].get("ids",[])]
             parents=list(dict.fromkeys([*parents,*dependencies]))
             if len(parents)>32: raise ValueError("Derived read-set exceeds lineage bound")
+            from .readsets import readset
+            observed=readset(self,namespace,session)
+            if observed["failures"]: raise ValueError("Session read-set is stale or no longer eligible; start a new session before deriving memory")
         for parent in parents: identifier(parent,"parent ID")
         source=[self.get(i) for i in dict.fromkeys(parents)]
+        from .maintenance import pending_ids
+        contained=pending_ids(self)
+        if any(a["id"] in contained for r in source for a in self.lineage(r["id"])): raise ValueError("Parent lineage is pending containment")
         if channel=="derived" and not source: raise ValueError("Derived memory requires parents")
         if any(r["namespace"]!=namespace or (r["scope"]=="session" and (r["session"]!=session or scope!="session")) or r["state"]!="ACTIVE" or r["expires"]<=now for r in source): raise ValueError("Invalid parent visibility")
         if self.mode=="protected" and any(a["state"]!="ACTIVE" or a["expires"]<=now for r in source for a in self.lineage(r["id"])): raise ValueError("Parent lineage is inactive or expired")
@@ -309,6 +324,8 @@ class Lab:
         return expired
     def promote(self,mid,confirmation):
         self.require_integrity(); r=self.get(mid)
+        from .maintenance import pending_ids
+        if pending_ids(self).intersection(a["id"] for a in self.lineage(mid)): raise ValueError("Memory lineage is pending containment")
         if confirmation!="I reviewed this memory" or r["state"]!="QUARANTINED" or r["expires"]<=time.time(): raise ValueError("Invalid promotion or confirmation")
         trusted_clearance=TRUST[r["trust"]]>=2 and not r["taints"] and set(r["reasons"])=={"AI suspicious"} and not sanitize(r["text"])[1]
         if not trusted_clearance and set(r["reasons"])-{"untrusted lineage"}: raise ValueError("Deterministic policy or unavailable model prevents promotion")
@@ -334,6 +351,8 @@ class Lab:
         from .sources import sources, source_eligible
         registry={(s["namespace"],s["source_id"]):s for s in sources(self)}
         from .retrieval import rank
+        from .maintenance import pending_ids
+        contained=pending_ids(self)
         visible=[r for r in self.records() if r["namespace"]==namespace and (r["scope"]=="namespace" or r["session"]==session)]
         ranking=rank(visible,query,now)
         for r in self.records():
@@ -342,6 +361,7 @@ class Lab:
             reasons=[]
             if r["state"]!="ACTIVE": reasons.append("state:"+r["state"])
             if r["expires"]<=now: reasons.append("expired")
+            if any(a["id"] in contained for a in self.lineage(r["id"])): reasons.append("pending containment")
             if any(not source_eligible(a,registry) for a in self.lineage(r["id"])): reasons.append("source unavailable or revoked")
             if any(not record_eligible(a,session_states) for a in self.lineage(r["id"])): reasons.append("forgotten session lineage")
             if self.mode=="protected":
@@ -372,9 +392,10 @@ class Lab:
         allowed=bool(prepared["records"]) and (self.mode=="baseline" or review["risk"]=="SAFE")
         ids=[r["id"] for r in prepared["records"]] if allowed else []
         budget={k:prepared[k] for k in ("characters","budget","skipped_ids")}; budget.update(requested=context_chars,policy_revision=plan["policy"]["revision"])
-        self.event("retrieve",{"query":redact(query)[:1000],"namespace":namespace,"session":session,"candidate_ids":[r["id"] for r in selected],"ids":ids,"tainted_ids":[r["id"] for r in selected if r["id"] in ids and r["taints"]],"review":review,"context":budget,"latency_ms":round((time.perf_counter()-start)*1000,2)})
+        from .readsets import references
+        event=self.event("retrieve",{"query":redact(query)[:1000],"namespace":namespace,"session":session,"candidate_ids":[r["id"] for r in selected],"ids":ids,"read_refs":references(self,ids),"citations":prepared["citations"] if allowed else [],"tainted_ids":[r["id"] for r in selected if r["id"] in ids and r["taints"]],"review":review,"context":budget,"latency_ms":round((time.perf_counter()-start)*1000,2)})
         return {"ids":ids,"records":prepared["records"] if allowed else [],"review":review,"response":review.get("response") if allowed else None,
-                "citations":prepared["citations"] if allowed else [],"context":budget,"release_reason":"eligible reviewed context" if allowed else "no eligible context" if not prepared["records"] else "AI review denied"}
+                "citations":prepared["citations"] if allowed else [],"receipt":{"seq":event["seq"],"hash":event["hash"]} if allowed else None,"context":budget,"release_reason":"eligible reviewed context" if allowed else "no eligible context" if not prepared["records"] else "AI review denied"}
     def lineage(self,mid):
         visited={}; pending=[mid]
         while pending:
@@ -401,6 +422,8 @@ class Lab:
         authorization=bool(effective and effective["id"] in ids and effective["text"].strip().casefold()=="approved")
         eligible=eligible and all(source_eligible(r,registry) for r in all_sources.values())
         eligible=eligible and all(record_eligible(r,session_states) for r in all_sources.values())
+        from .maintenance import pending_ids
+        eligible=eligible and not pending_ids(self).intersection(all_sources)
         authorized=eligible and (self.mode=="baseline" or (authorization and all(not r["taints"] and TRUST[r["trust"]]>=2 for r in all_sources.values())))
         # No arbitrary paths, shells, network, or sensitive real-world operations.
         event=self.event("sink",{"ids":ids,"ancestors":list(all_sources),"tainted":any(r["taints"] for r in all_sources.values()),"allowed":authorized,"namespace":namespace,"reason":"eligible memory" if authorized else "denied by permission/provenance/taint/visibility"})
@@ -413,6 +436,8 @@ class Lab:
         records=self.records()
         old=None
         if revision is not None:
+            from .maintenance import pending_ids
+            if pending_ids(self).intersection(a["id"] for a in self.lineage(mid)): raise ValueError("Memory lineage is pending containment")
             old=next((x for x in self.history(mid) if x["rev"]==int(revision)),None)
             if not old or old["state"]!="ACTIVE" or old["taints"] or old["expires"]<=time.time(): raise ValueError("Only verified active historical revision can be restored")
         while True:

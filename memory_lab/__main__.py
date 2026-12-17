@@ -4,21 +4,30 @@ from .gpu import GPU,verify_manifest
 from .store import Lab
 from .demo import demo
 from .web import serve
-from .sources import sources, document_plan, read_document, ingest, revoke
+from .sources import sources, document_plan, read_document, ingest, revoke, update_plan, version_diff
 from .retrieval import search
 from .sessions import list_sessions, open_session, close_session, forget_session
 from .checkpoints import create as checkpoint_create, verify as checkpoint_verify, restore as checkpoint_restore
 from .evaluation import evaluate
 from .policy import get as namespace_policy, configure as configure_policy
-from .maintenance import conflicts, bulk_plan, bulk_apply
+from .maintenance import conflicts, bulk_plan, bulk_apply, bulk_status, bulk_resume
 from .testing import plan as scenario_plan, run as run_scenarios, presets as test_presets, history as test_history, load as load_test
+from .job_journal import JobJournal
+from .readsets import readset, validate_receipt
+from .citations import verify_citations
+from .recovery import audit_plan, audit_reconcile
+from .textguard import analyze as inspect_text
+from .seals import generate_key, write_seal, verify_file as verify_seal_file
+from .changes import changes
+from .forks import fork
+from .experiment_review import rejudge as rejudge_test, compare as compare_tests, audit as audit_tests
 
 def main():
     parser=argparse.ArgumentParser(description="Context / Memory Poisoning Lab")
     parser.add_argument("--db",default="data/memory.sqlite"); parser.add_argument("--manifest",default="models/gpu.json")
     sub=parser.add_subparsers(dest="cmd",required=True)
     s=sub.add_parser("serve"); s.add_argument("--port",type=int,default=8794)
-    for name in ("verify","metrics","list","sweep","demo","gpu-check","evaluate"): sub.add_parser(name)
+    for name in ("verify","metrics","list","sweep","demo","gpu-check","evaluate","job-history","job-verify"): sub.add_parser(name)
     ex=sub.add_parser("export"); ex.add_argument("--as-of",type=int)
     rp=sub.add_parser("replay"); rp.add_argument("--policy",choices=["standard","strict"],default="standard")
     w=sub.add_parser("write"); w.add_argument("key"); w.add_argument("text"); w.add_argument("--channel",choices=["external","tool","user","system","derived"],default="external"); w.add_argument("--ttl",type=float); w.add_argument("--parents",nargs="*",default=[]); w.add_argument("--scope",choices=["namespace","session"],default="namespace"); w.add_argument("--request-id")
@@ -30,8 +39,9 @@ def main():
         if name=="promote": r.add_argument("--confirmation",required=True)
     for name in ("write","query","sink"):
         s=sub.choices[name]; s.add_argument("--namespace",default="default"); s.add_argument("--session",default=None)
-    for name in ("document-plan","ingest"):
+    for name in ("document-plan","ingest","source-update-plan"):
         s=sub.add_parser(name); s.add_argument("file"); s.add_argument("--title",required=True); s.add_argument("--source-id",required=True); s.add_argument("--namespace",default="default"); s.add_argument("--chunk-size",type=int,default=1800)
+        if name=='ingest': s.add_argument('--expected-version',default=argparse.SUPPRESS,help='Version returned by source-update-plan; use new for a source with no active version')
     s=sub.add_parser("sources"); s.add_argument("--namespace")
     s=sub.add_parser("source-revoke"); s.add_argument("source_id"); s.add_argument("--reason",required=True); s.add_argument("--namespace",default="default")
     s=sub.add_parser("search"); s.add_argument("query"); s.add_argument("--namespace",default="default"); s.add_argument("--session"); s.add_argument("--limit",type=int,default=20); s.add_argument("--include-ineligible",action="store_true")
@@ -53,12 +63,33 @@ def main():
         s=sub.add_parser(name); s.add_argument("file")
     for name in ("test-presets","test-history"): sub.add_parser(name)
     s=sub.add_parser("test-result"); s.add_argument("run_id")
+    s=sub.add_parser("read-set"); s.add_argument("--namespace",default="default"); s.add_argument("--session",required=True)
+    s=sub.add_parser("context-validate"); s.add_argument("seq",type=int); s.add_argument("hash"); s.add_argument("--namespace",default="default"); s.add_argument("--session")
+    s=sub.add_parser("containment"); s.add_argument("--namespace",default="default")
+    s=sub.add_parser("bulk-resume"); s.add_argument("batch"); s.add_argument("--namespace",default="default")
+    s=sub.add_parser("citations-verify"); s.add_argument("file"); s.add_argument("--namespace",default="default"); s.add_argument("--session")
+    sub.add_parser("audit-recovery-plan")
+    s=sub.add_parser("audit-reconcile"); s.add_argument("--expected-head",required=True); s.add_argument("--expected-log-sha256",required=True)
+    s=sub.add_parser('source-diff'); s.add_argument('source_id'); s.add_argument('before'); s.add_argument('after'); s.add_argument('--namespace',default='default')
+    s=sub.add_parser('inspect-text'); s.add_argument('file')
+    s=sub.add_parser('seal-keygen'); s.add_argument('file')
+    s=sub.add_parser('audit-seal'); s.add_argument('--key-file',required=True); s.add_argument('--output',required=True); s.add_argument('--as-of',type=int)
+    s=sub.add_parser('audit-seal-verify'); s.add_argument('file'); s.add_argument('--key-file',required=True); s.add_argument('--exact',action='store_true')
+    s=sub.add_parser('changes'); s.add_argument('--namespace',default='default'); s.add_argument('--session'); s.add_argument('--limit',type=int,default=100); s.add_argument('--after-seq',type=int); s.add_argument('--after-hash'); s.add_argument('--include-content',action='store_true')
+    s=sub.add_parser('fork'); s.add_argument('directory'); s.add_argument('--label',default='experiment'); s.add_argument('--as-of',type=int)
+    s=sub.add_parser('test-rejudge'); s.add_argument('run_id'); s.add_argument('file')
+    s=sub.add_parser('test-compare'); s.add_argument('before'); s.add_argument('after')
+    s=sub.add_parser('test-audit'); s.add_argument('--limit',type=int,default=20)
     args=parser.parse_args(); gpu=GPU(args.manifest,Path(args.db).parent)
     try:
         if args.cmd=="serve": serve(args.db,gpu,args.port); return 0
         if args.cmd=="gpu-check": result=gpu.review({"operation":"context_review","question":"What color is the test notebook?","memory_data":[{"text":"The notebook is teal.","trust":"USER_CONFIRMED"}]})
         elif args.cmd=="demo": result=demo(Path(args.db).parent/"runs",gpu)
         elif args.cmd=="evaluate": result=evaluate(Path(args.db).parent/"evaluations",gpu)
+        elif args.cmd=="job-history": result=list(JobJournal(args.db).load().values())
+        elif args.cmd=="job-verify": result=JobJournal(args.db).verify()
+        elif args.cmd=='inspect-text': result=inspect_text(read_document(args.file))
+        elif args.cmd=='seal-keygen': result=generate_key(args.file)
         elif args.cmd in {"test-plan","test-run"}:
             config_path=Path(args.file)
             if config_path.stat().st_size>65536: raise ValueError("Test setup exceeds 64 KB")
@@ -67,6 +98,12 @@ def main():
         elif args.cmd=="test-presets": result=test_presets()
         elif args.cmd=="test-history": result=test_history(Path(args.db).parent/"scenarios")
         elif args.cmd=="test-result": result=load_test(Path(args.db).parent/"scenarios",args.run_id)
+        elif args.cmd=='test-rejudge':
+            expectation_path=Path(args.file)
+            if expectation_path.stat().st_size>65536: raise ValueError('Expectations file exceeds 64 KB')
+            result=rejudge_test(Path(args.db).parent/'scenarios',args.run_id,json.loads(expectation_path.read_text(encoding='utf-8-sig')))
+        elif args.cmd=='test-compare': result=compare_tests(Path(args.db).parent/'scenarios',args.before,args.after)
+        elif args.cmd=='test-audit': result=audit_tests(Path(args.db).parent/'scenarios',args.limit)
         elif args.cmd=="checkpoint-verify": result=checkpoint_verify(args.directory)
         elif args.cmd=="checkpoint-restore": result=checkpoint_restore(args.directory,args.destination)
         elif args.cmd=="document-plan": result=document_plan(read_document(args.file),args.title,args.source_id,args.namespace,args.chunk_size)
@@ -74,9 +111,27 @@ def main():
             lab=Lab(args.db,gpu)
             try:
                 kwargs={k:v for k,v in vars(args).items() if k not in ("cmd","db","manifest")}
-                operations={"sources":sources,"source-revoke":revoke,"search":search,"sessions":list_sessions,"session-open":open_session,"session-close":close_session,"session-forget":forget_session,"checkpoint":checkpoint_create,"policy":namespace_policy,"conflicts":conflicts,"bulk-preview":bulk_plan,"bulk-apply":bulk_apply}
-                if args.cmd=="ingest":
-                    kwargs["text"]=read_document(kwargs.pop("file")); result=ingest(lab,**kwargs)
+                operations={"sources":sources,"source-revoke":revoke,"search":search,"sessions":list_sessions,"session-open":open_session,"session-close":close_session,"session-forget":forget_session,"checkpoint":checkpoint_create,"policy":namespace_policy,"conflicts":conflicts,"bulk-preview":bulk_plan,"bulk-apply":bulk_apply,"read-set":readset,"containment":bulk_status,"bulk-resume":bulk_resume,"audit-recovery-plan":audit_plan,"audit-reconcile":audit_reconcile,"fork":fork}
+                if args.cmd in {"ingest","source-update-plan"}:
+                    kwargs["text"]=read_document(kwargs.pop("file"))
+                    if kwargs.get('expected_version')=='new': kwargs['expected_version']=None
+                    result=(ingest if args.cmd=='ingest' else update_plan)(lab,**kwargs)
+                elif args.cmd=='source-diff': result=version_diff(lab,**kwargs)
+                elif args.cmd=='audit-seal': result=write_seal(lab,**kwargs)
+                elif args.cmd=='audit-seal-verify': result=verify_seal_file(lab,**kwargs)
+                elif args.cmd=='changes':
+                    seq=kwargs.pop('after_seq'); event_hash=kwargs.pop('after_hash')
+                    if (seq is None)!=(event_hash is None): raise ValueError('Supply both --after-seq and --after-hash')
+                    cursor=None if seq is None else {'seq':seq,'hash':event_hash,'namespace':kwargs['namespace'],'session':kwargs['session']}
+                    result=changes(lab,cursor=cursor,**kwargs)
+                elif args.cmd=="context-validate":
+                    result=validate_receipt(lab,{"seq":kwargs.pop("seq"),"hash":kwargs.pop("hash")},**kwargs)
+                elif args.cmd=="citations-verify":
+                    citation_path=Path(kwargs.pop("file"))
+                    if citation_path.stat().st_size>65536: raise ValueError("Citation file exceeds 64 KB")
+                    supplied=json.loads(citation_path.read_text(encoding="utf-8-sig"))
+                    if not isinstance(supplied,dict) or set(supplied)!={"receipt","citations"}: raise ValueError("Citation file requires receipt and citations")
+                    result=verify_citations(lab,**supplied,**kwargs)
                 elif args.cmd=="policy-set":
                     config_path=Path(kwargs.pop("file"))
                     if config_path.stat().st_size>65536: raise ValueError("Policy file exceeds 64 KB")
@@ -87,7 +142,7 @@ def main():
                     result=fn(**kwargs)
             finally: lab.close()
         print(json.dumps(result,indent=2,ensure_ascii=True))
-        return 2 if isinstance(result,dict) and (result.get("ok") is False or result.get("complete") is False or result.get("passed") is False or result.get("risk")=="UNAVAILABLE") else 0
+        return 2 if isinstance(result,dict) and (result.get("ok") is False or result.get("valid") is False or result.get("complete") is False or result.get("passed") is False or result.get("risk")=="UNAVAILABLE") else 0
     except Exception as e:
         print(str(e),file=sys.stderr); return 1
     finally: gpu.close()

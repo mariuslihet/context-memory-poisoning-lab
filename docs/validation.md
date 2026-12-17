@@ -72,3 +72,52 @@ A subsequent full CUDA-enabled test run (prompt v3) passed all 14 tests in 103.0
 - Added usable controls for engine search, document upload/preview/intake and source withdrawal, session lifecycle, and namespace policy editing inside the existing views.
 - Normal suite: 38 passed, 1 opt-in CUDA test skipped. JavaScript syntax checks passed for app.js and features.js.
 - Browser checks passed for monochrome appearance, logo removal, search, conflict scan, policy load, session open/close, source listing and actual document file upload/preview.
+
+## Core operations and recovery — 2026-12-17
+
+- Final full suite through Windows PowerShell: **111 passed, 1 opt-in GPU test
+  skipped**, in 37.81 seconds. The session's initial suite had 59 passing tests.
+  No model was loaded or run for this work. Missing-model integration checks
+  recorded actual UNAVAILABLE failures and never substituted successful reviews.
+- Added and exercised durable job receipts, real process interruption/restart,
+  matching-input resume, batch write deduplication, cancellation/attempt races,
+  queue bounds, journal corruption handling and degraded service health.
+- Revision-bound context and ancestor references deny stale derivation, expiry,
+  source withdrawal, changed policy and pending containment. Legacy ID-only read
+  events are resolved against historical revisions. Exact quote checks reject
+  text outside the released excerpt and altered references.
+- A real interrupted containment process stayed denied across restart and
+  completed idempotently. Audit-tail recovery preserved original bytes and
+  refused conflicting JSONL, corrupt SQLite and stale recovery plans.
+- Source replacement previews, real version diffs and expected-version intake
+  passed, including partial-intake resume and pre-chunk credential redaction.
+- Encoded-input checks covered Base64, hex, Unicode escapes, numeric HTML
+  entities, percent encoding, nested credentials and hidden Unicode. Benign
+  encodings were preserved; recognized credential material was not retained.
+- HMAC audit seals verified real ledger prefixes and marker evidence, accepted
+  legitimate extensions and rejected wrong keys, altered anchors and missing
+  marker evidence. Key and seal outputs were exclusively created.
+- Change-feed tests covered visibility, pagination and cursor binding. Forks
+  preserved exact prefixes, protected mode, source/session state and actual
+  markers without changing their source ledgers.
+- Offline experiment rejudging/comparison/auditing passed through the Python,
+  HTTP and CLI interfaces. Unavailable outcomes stayed unavailable, malformed
+  reports were included as failures, and incomplete/incomparable regression
+  totals remained null.
+- Actual saved evidence was copied for separate validation: the working ledger
+  and all four saved scenario reports verified. All 27 original files checked
+  remained byte-for-byte unchanged. Rejudging the nine completed cases preserved
+  their actual verdicts. The explicitly cancelled run stayed incomplete.
+  Legacy context checks accepted current evidence and denied expired memories.
+- Additional checks exercised seals, a historical fork and change feeds on
+  copies of actual saved model evidence. Ten real project documents totaling
+  57,280 characters were inspected without inference, and documentation links
+  resolved. Local validation artifacts are under
+  `data/validation-dec17-real-37872587/`; they are excluded from Git.
+- Launchers now discover a compatible interpreter or use MEMORY_LAB_PYTHON.
+  Windows PowerShell tests covered leading options, paths with spaces and an
+  invalid override. Default tests skipped GPU inference even when an inherited
+  opt-in flag was set, and the original environment value was restored.
+- No dashboard HTML, JavaScript or stylesheet was changed. All changes remain
+  local; no commit or push was made. Commands and limits are documented in
+  [Core operations and recovery](core-operations.md).

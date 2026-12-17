@@ -3,6 +3,11 @@
 These additions are implemented in the memory engine, CLI, HTTP service and
 Python client. They do not add dashboard pages.
 
+See [Core operations and recovery](core-operations.md) for durable job resume,
+revision-bound context and quote verification, interrupted containment, audit
+reconciliation, source update conditions, encoded-input inspection, keyed seals,
+change feeds and historical working forks.
+
 ## Available inside the app
 
 The existing Memory explorer now provides engine search, same-key fact conflict
