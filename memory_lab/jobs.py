@@ -65,7 +65,7 @@ class Jobs:
             if payload: raise ValueError("Experiment has no parameters")
             total=6 if kind=="demo" else len(CASE_NAMES)
         elif kind in {"preflight","write"}:
-            allowed={"text","key","channel","namespace","session","step","actor","parents","scope","kind","ttl"}
+            allowed={"text","key","channel","namespace","session","step","actor","parents","scope","kind","ttl","expected_head","expected_etag"}
             if kind=="write": allowed.add("request_id")
             if set(payload)-allowed or not {"text","key"}<=set(payload) or payload.get("channel","external") not in {"external","user","tool","derived"}:
                 raise ValueError("Invalid preflight parameters")

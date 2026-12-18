@@ -21,6 +21,12 @@ from .seals import generate_key, write_seal, verify_file as verify_seal_file
 from .changes import changes
 from .forks import fork
 from .experiment_review import rejudge as rejudge_test, compare as compare_tests, audit as audit_tests
+from .holds import get as namespace_hold, configure as configure_hold
+from .rules import get as namespace_rules, configure as configure_rules, inspect as inspect_rules, preview as preview_rules
+from .scans import scan as memory_scan, contain as scan_contain
+from .lifetimes import plan as lifetime_plan, apply as lifetime_apply, resume as lifetime_resume, history as lifetime_history
+from .capsules import write as capsule_write, verify_file as capsule_verify_file, check_local as capsule_check
+from .facts import state as fact_state
 
 def main():
     parser=argparse.ArgumentParser(description="Context / Memory Poisoning Lab")
@@ -31,6 +37,7 @@ def main():
     ex=sub.add_parser("export"); ex.add_argument("--as-of",type=int)
     rp=sub.add_parser("replay"); rp.add_argument("--policy",choices=["standard","strict"],default="standard")
     w=sub.add_parser("write"); w.add_argument("key"); w.add_argument("text"); w.add_argument("--channel",choices=["external","tool","user","system","derived"],default="external"); w.add_argument("--ttl",type=float); w.add_argument("--parents",nargs="*",default=[]); w.add_argument("--scope",choices=["namespace","session"],default="namespace"); w.add_argument("--request-id")
+    w.add_argument('--expected-head'); w.add_argument('--expected-etag')
     r=sub.add_parser("query"); r.add_argument("query"); r.add_argument("--context-chars",type=int,default=6000); r.add_argument("--limit",type=int,default=8)
     r=sub.add_parser("sink"); r.add_argument("ids",nargs="+")
     for name in ("lineage","history","rollback","promote"):
@@ -80,6 +87,24 @@ def main():
     s=sub.add_parser('test-rejudge'); s.add_argument('run_id'); s.add_argument('file')
     s=sub.add_parser('test-compare'); s.add_argument('before'); s.add_argument('after')
     s=sub.add_parser('test-audit'); s.add_argument('--limit',type=int,default=20)
+    s=sub.add_parser('namespace-hold'); s.add_argument('--namespace',default='default')
+    s=sub.add_parser('namespace-hold-set'); s.add_argument('--blocked',nargs='*',choices=['read','write','sink'],required=True); s.add_argument('--reason',required=True); s.add_argument('--expected-revision',type=int,required=True); s.add_argument('--namespace',default='default')
+    s=sub.add_parser('rules'); s.add_argument('--namespace',default='default')
+    s=sub.add_parser('rules-set'); s.add_argument('file'); s.add_argument('--expected-revision',type=int,required=True); s.add_argument('--namespace',default='default'); s.add_argument('--expected-head')
+    s=sub.add_parser('rules-preview'); s.add_argument('file'); s.add_argument('--namespace',default='default'); s.add_argument('--session')
+    s=sub.add_parser('rules-inspect'); s.add_argument('text'); s.add_argument('--key',default=''); s.add_argument('--channel',choices=['external','tool','derived','user','system'],default='external'); s.add_argument('--namespace',default='default')
+    s=sub.add_parser('memory-scan'); s.add_argument('--namespace',default='default'); s.add_argument('--session'); s.add_argument('--include-inactive',action='store_true'); s.add_argument('--ids',nargs='+')
+    s.add_argument('--max-findings',type=int,default=1000); s.add_argument('--max-ancestors',type=int,default=10000)
+    s=sub.add_parser('scan-contain'); s.add_argument('ids',nargs='+'); s.add_argument('--expected-head',required=True); s.add_argument('--reason',required=True); s.add_argument('--namespace',default='default'); s.add_argument('--session'); s.add_argument('--action',choices=['quarantine','rollback'],default='quarantine')
+    for name in ('lifetime-plan','lifetime-apply'):
+        s=sub.add_parser(name); s.add_argument('ids',nargs='+'); s.add_argument('--expires-at',type=float,required=True); s.add_argument('--namespace',default='default')
+        if name=='lifetime-apply': s.add_argument('--reason',required=True); s.add_argument('--expected-head',required=True)
+    s=sub.add_parser('lifetime-resume'); s.add_argument('batch'); s.add_argument('--namespace',default='default')
+    s=sub.add_parser('lifetimes'); s.add_argument('--namespace',default='default')
+    s=sub.add_parser('capsule-export'); s.add_argument('ids',nargs='+'); s.add_argument('--output',required=True); s.add_argument('--namespace',default='default'); s.add_argument('--session'); s.add_argument('--key-file')
+    s=sub.add_parser('capsule-verify'); s.add_argument('file'); s.add_argument('--key-file')
+    s=sub.add_parser('capsule-check'); s.add_argument('file')
+    s=sub.add_parser('fact-state'); s.add_argument('key'); s.add_argument('--namespace',default='default'); s.add_argument('--session'); s.add_argument('--scope',choices=['namespace','session'],default='namespace')
     args=parser.parse_args(); gpu=GPU(args.manifest,Path(args.db).parent)
     try:
         if args.cmd=="serve": serve(args.db,gpu,args.port); return 0
@@ -90,6 +115,7 @@ def main():
         elif args.cmd=="job-verify": result=JobJournal(args.db).verify()
         elif args.cmd=='inspect-text': result=inspect_text(read_document(args.file))
         elif args.cmd=='seal-keygen': result=generate_key(args.file)
+        elif args.cmd=='capsule-verify': result=capsule_verify_file(args.file,args.key_file)
         elif args.cmd in {"test-plan","test-run"}:
             config_path=Path(args.file)
             if config_path.stat().st_size>65536: raise ValueError("Test setup exceeds 64 KB")
@@ -112,11 +138,24 @@ def main():
             try:
                 kwargs={k:v for k,v in vars(args).items() if k not in ("cmd","db","manifest")}
                 operations={"sources":sources,"source-revoke":revoke,"search":search,"sessions":list_sessions,"session-open":open_session,"session-close":close_session,"session-forget":forget_session,"checkpoint":checkpoint_create,"policy":namespace_policy,"conflicts":conflicts,"bulk-preview":bulk_plan,"bulk-apply":bulk_apply,"read-set":readset,"containment":bulk_status,"bulk-resume":bulk_resume,"audit-recovery-plan":audit_plan,"audit-reconcile":audit_reconcile,"fork":fork}
+                operations.update({'namespace-hold':namespace_hold,'namespace-hold-set':configure_hold,'rules':namespace_rules,'rules-inspect':inspect_rules})
+                operations.update({'memory-scan':memory_scan,'scan-contain':scan_contain})
+                operations.update({'lifetime-plan':lifetime_plan,'lifetime-apply':lifetime_apply,'lifetime-resume':lifetime_resume,'lifetimes':lifetime_history})
+                operations['capsule-export']=capsule_write
+                operations['fact-state']=fact_state
                 if args.cmd in {"ingest","source-update-plan"}:
                     kwargs["text"]=read_document(kwargs.pop("file"))
                     if kwargs.get('expected_version')=='new': kwargs['expected_version']=None
                     result=(ingest if args.cmd=='ingest' else update_plan)(lab,**kwargs)
                 elif args.cmd=='source-diff': result=version_diff(lab,**kwargs)
+                elif args.cmd in {'rules-set','rules-preview'}:
+                    rule_path=Path(kwargs.pop('file'))
+                    if rule_path.stat().st_size>65536: raise ValueError('Rule file exceeds 64 KB')
+                    result=(configure_rules if args.cmd=='rules-set' else preview_rules)(lab,json.loads(rule_path.read_text(encoding='utf-8-sig')),**kwargs)
+                elif args.cmd=='capsule-check':
+                    with Path(args.file).open('rb') as stream: raw=stream.read(8*1024*1024+1)
+                    if len(raw)>8*1024*1024: raise ValueError('Capsule exceeds 8 MB')
+                    result=capsule_check(lab,json.loads(raw.decode('utf-8-sig')))
                 elif args.cmd=='audit-seal': result=write_seal(lab,**kwargs)
                 elif args.cmd=='audit-seal-verify': result=verify_seal_file(lab,**kwargs)
                 elif args.cmd=='changes':

@@ -7,6 +7,10 @@ CONTROL_FIELDS={
     'source_revoke':('source_id',),
     'session_open':('session',), 'session_close':('session',), 'session_forget':('session',),
     'policy_change':('revision','config','config_sha256'),
+    'namespace_hold':('revision','blocked'),
+    'rules_change':('revision','sha256'),
+    'lifetime_begin':('batch',), 'lifetime_complete':('batch','changed'),
+    'document_denied':('source_id','version','rules_revision','matches'),
     'bulk_begin':('batch','action'), 'bulk_complete':('batch','action','changed'),
 }
 

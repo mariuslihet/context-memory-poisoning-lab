@@ -121,3 +121,48 @@ A subsequent full CUDA-enabled test run (prompt v3) passed all 14 tests in 103.0
 - No dashboard HTML, JavaScript or stylesheet was changed. All changes remain
   local; no commit or push was made. Commands and limits are documented in
   [Core operations and recovery](core-operations.md).
+
+## Operator controls and selective evidence — 2026-12-18
+
+- Full CPU suite through `run-tests.ps1`: **161 passed, 1 opt-in GPU test
+  skipped**, in 61.63 seconds. The initial committed suite had 111 passing tests.
+  The final conditional-write audit metadata check passed separately. No model
+  was loaded or run; operator-denied intake explicitly records `NOT_RUN`.
+- Namespace holds passed restart/scoping, revision, intake/retrieval/sink denial,
+  no-side-effect and stale-context checks. Releasing a hold does not revive an
+  earlier context receipt.
+- Literal rule validation, deployment preview, optional head conditions, raw
+  input and key inspection, quarantine/block precedence and existing-lineage
+  enforcement passed. Whole-document denial was tested with an actual phrase
+  split between chunks; no chunk or model call occurred. Source preconditions
+  and completed-intake retries remain authoritative.
+- Memory rescans identify actual content/key, source, session, rule, expiry and
+  lineage findings. Tests cover shortest dependency paths, private visibility,
+  selected-record scans, stale containment and explicit work/report budgets.
+  Incomplete scans never turn an uninspected ancestry into a clean result.
+- Lifetime shortening passed descendant propagation, immutable cap, stale-head,
+  no-extension, expiry, idempotent resume and historical rollback checks. A real
+  process exited after committing its intent; the reopened ledger stayed denied
+  and resumed to the actual elapsed deadline.
+- Selective capsules passed exact-parent/current-witness, namespace/session
+  privacy, keyed authentication, wrong-key, changed-controls, unrelated-record,
+  malformed-field and cyclic-parent tests. Local checking matches anchored
+  revisions and controls against real history, including later extensions.
+- Conditional fact tokens passed stale-write refusal, unrelated-write
+  stability, control invalidation, private scope and idempotent retry checks.
+  Python intake additionally exposes private scope, memory kind and numeric TTL.
+- Real HTTP and CLI workflows exercised rule previews/deployment, actual
+  rule-denied intake, fact conditions, selective exports, lifetime changes,
+  scanning, containment and holds while GPU state remained `not loaded`.
+- Hash-valid malformed job receipts, control events and generic event envelopes
+  were rejected. Full portable evidence also checks control semantics, parent
+  inheritance and source manifests. No successful model verdicts were inserted
+  into tests or evidence.
+- All four existing scenario reports reverified on private copies. Selective
+  exports and scans ran against ten actual saved case databases. A separate
+  verified fork exercised rules against a real stored key, hold-based denial
+  and lifetime shortening. All 25 source files checked were unchanged.
+  Artifacts are under `data/validation-dec18-real-1cea7b97/`, excluded from Git.
+  The previously cancelled scenario remains incomplete.
+- No dashboard HTML, JavaScript or stylesheet changed. No commit or push was
+  made. See [Operator safety and evidence workflows](operator-workflows.md).

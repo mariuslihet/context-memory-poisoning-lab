@@ -7,7 +7,7 @@ import math
 import time
 from blake3 import blake3
 from .gpu import canonical
-from .store import TRUST, digest, valid, redact, identifier, record_schema
+from .store import TRUST, digest, valid, redact, identifier, record_schema, event_schema
 
 
 def _namespace(event):
@@ -208,11 +208,14 @@ def verify_evidence(bundle):
         events=payload["events"]; markers=payload["markers"]
         if not isinstance(events,list) or not isinstance(markers,list) or payload["mode"] not in {"protected","baseline"} or payload["as_of"]!=len(events):
             raise ValueError("Invalid evidence payload")
-        allowed={}
+        allowed={}; revision_records={}; manifests={}
         for i,event in enumerate(events,1):
+            if not event_schema(event): raise ValueError(f'Event {i} invalid envelope')
             if event["seq"]!=i or event["prev"]!=head or digest({k:v for k,v in event.items() if k!="hash"})!=event["hash"]:
                 errors.append(f"Event {i} chain mismatch")
             head=event["hash"]
+            if event['kind']=='source_begin':
+                d=event['data']; manifests[(d['namespace'],d['source_id'],d['version'])]=d['chunk_manifest']
             if event.get("revision"):
                 r=event["revision"]
                 if not valid(r) or not record_schema(r) or r["rev"]!=revisions.get(r["id"],0)+1:
@@ -220,9 +223,19 @@ def verify_evidence(bundle):
                 for parent,rev in r["parent_revisions"]:
                     if not 1<=rev<=revisions.get(parent,0):
                         errors.append(f"Event {i} missing parent revision")
+                    ancestor=revision_records.get((parent,rev))
+                    if ancestor and (ancestor['namespace']!=r['namespace'] or TRUST[r['trust']]>TRUST[ancestor['trust']] or r['expires']>ancestor['expires']+.001 or not set(ancestor['taints'])<=set(r['taints']) or (ancestor['scope']=='session' and (r['scope']!='session' or ancestor['session']!=r['session']))):
+                        errors.append(f'Event {i} parent inheritance mismatch')
+                if r.get('source'):
+                    ref=r['source']; manifest=manifests.get((r['namespace'],ref['id'],ref['version']),[])
+                    chunk=next((c for c in manifest if c['index']==ref['chunk']),None)
+                    if not chunk or r['input_sha256']!=chunk['sha256'] or any(ref[k]!=chunk[k] for k in ('start','end')): errors.append(f'Event {i} source chunk manifest mismatch')
                 revisions[r["id"]]=r["rev"]
+                revision_records[(r['id'],r['rev'])]=r
             if event["kind"]=="sink" and event["data"]["allowed"]:
                 allowed[head]=event
+        from .control_audit import audit_events
+        errors.extend(audit_events(events))
         if head!=payload["head"]:
             errors.append("Snapshot head mismatch")
         seen=set()
@@ -233,7 +246,7 @@ def verify_evidence(bundle):
             seen.add(h)
         if seen!=set(allowed):
             errors.append("Missing marker evidence")
-    except (ValueError,TypeError,KeyError,AttributeError,IndexError,OverflowError) as e:
+    except (ValueError,TypeError,KeyError,AttributeError,IndexError,OverflowError,RecursionError) as e:
         errors.append("Malformed evidence: "+str(e))
     return {"ok":not errors,"errors":errors,"events":len(events) if isinstance(events,list) else 0,"records":len(revisions),"head":head,
             "markers":len(markers) if isinstance(markers,list) else 0,"note":"Integrity verifies internal consistency, not an external digital signature."}

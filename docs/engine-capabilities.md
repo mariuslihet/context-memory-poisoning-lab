@@ -3,6 +3,10 @@
 These additions are implemented in the memory engine, CLI, HTTP service and
 Python client. They do not add dashboard pages.
 
+[Operator safety and evidence workflows](operator-workflows.md) covers namespace
+holds, custom literal rules and previews, memory rescanning/containment, lifetime
+caps, selective provenance capsules and conditional fact updates.
+
 See [Core operations and recovery](core-operations.md) for durable job resume,
 revision-bound context and quote verification, interrupted containment, audit
 reconciliation, source update conditions, encoded-input inspection, keyed seals,

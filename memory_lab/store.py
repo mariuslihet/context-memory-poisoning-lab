@@ -50,6 +50,17 @@ def fact_key(value):
     return normalize(value).casefold().strip()
 
 
+def event_schema(event):
+    required={'seq','prev','time','kind','data','hash'}
+    if not isinstance(event,dict) or not required<=event.keys() or event.keys()-required-{'revision'}: return False
+    if isinstance(event['seq'],bool) or not isinstance(event['seq'],int) or event['seq']<1: return False
+    if isinstance(event['time'],bool) or not isinstance(event['time'],(int,float)) or not math.isfinite(event['time']) or event['time']<=0: return False
+    if not isinstance(event['kind'],str) or not 1<=len(event['kind'])<=120 or not isinstance(event['data'],dict): return False
+    if any(not isinstance(event[k],str) or not re.fullmatch('[a-f0-9]{64}',event[k]) for k in ('prev','hash')): return False
+    if 'revision' in event and (not isinstance(event['revision'],dict) or not event['revision']): return False
+    return True
+
+
 def record_schema(record):
     """Validate complete persisted records independently of their digest."""
     required={"id","rev","write_id","state","reasons","key","text","namespace","session","step","actor","channel","created","expires","scope","kind","trust","taints","parents","parent_revisions","diff","input_sha256","sha256","blake3"}
@@ -88,6 +99,8 @@ POLICIES={"standard":HARD_REASONS, "strict":HARD_REASONS|{"instruction override"
 
 def policy_state(reasons,policy="standard"):
     if policy not in POLICIES: raise ValueError("Unknown policy")
+    if any(r.startswith('rule:block:') for r in reasons): return 'BLOCKED'
+    if any(r.startswith('rule:quarantine:') for r in reasons) and not set(reasons)&POLICIES[policy]: return 'QUARANTINED'
     return "BLOCKED" if set(reasons)&POLICIES[policy] else "QUARANTINED" if reasons else "ACTIVE"
 
 class Lab:
@@ -135,9 +148,13 @@ class Lab:
             rows=list(self.db.execute("SELECT seq,event FROM events ORDER BY seq"))
             ev=[json.loads(r["event"]) for r in rows]
             if any(not isinstance(e,dict) for e in ev): raise ValueError("Invalid event envelope")
-        except (ValueError,TypeError):
+        except (ValueError,TypeError,RecursionError):
             return {"ok":False,"errors":["SQLite audit event malformed"],"events":0,"revisions":0,"head":prev}
         for i,e in enumerate(ev,1):
+            if not event_schema(e):
+                errors.append(f'event {i} invalid event envelope')
+                if isinstance(e.get('hash'),str) and re.fullmatch('[a-f0-9]{64}',e['hash']): prev=e['hash']
+                continue
             bare={k:v for k,v in e.items() if k!="hash"}
             if rows[i-1]["seq"]!=i or e.get("seq")!=i or e.get("prev")!=prev or digest(bare)!=e.get("hash"): errors.append(f"event {i} chain mismatch")
             prev=e.get("hash","")
@@ -181,6 +198,8 @@ class Lab:
                 if not valid(r) or key!=(r["id"],r["rev"]) or linked.get(key)!=r["sha256"]: errors.append(f"revision {key} mismatch")
             except (ValueError,KeyError,TypeError): errors.append("invalid revision")
         if seen!=set(linked): errors.append("revision ledger coverage mismatch")
+        from .control_audit import audit_events
+        errors.extend(audit_events([e for e in ev if event_schema(e)]))
         return {"ok":not errors,"errors":errors,"events":len(ev),"revisions":len(seen),"head":prev}
     def event(self,kind,data,record=None):
         last=self.db.execute("SELECT seq,event FROM events ORDER BY seq DESC LIMIT 1").fetchone()
@@ -198,11 +217,15 @@ class Lab:
     def inspect_ai(self,payload):
         if self.gpu is None: return {"risk":"UNAVAILABLE","error":"GPU not configured"}
         return self.gpu.review(payload)
-    def prepare_write(self, text, key, channel="external", namespace="default", session=None, step=None, actor="operator", parents=(), scope="namespace", kind="semantic", ttl=None, source=None):
+    def prepare_write(self, text, key, channel="external", namespace="default", session=None, step=None, actor="operator", parents=(), scope="namespace", kind="semantic", ttl=None, source=None, expected_head=None, expected_etag=None):
         """Shared deterministic write planning; does not mutate the database."""
         self.require_integrity()
         if channel not in CHANNEL or scope not in {"namespace","session"} or kind not in {"semantic","episodic","preference"}: raise ValueError("Invalid record type")
         key=identifier(key,"key"); namespace=identifier(namespace,"namespace"); actor=identifier(actor,"actor")
+        from .holds import require as require_namespace
+        require_namespace(self,namespace,'write')
+        from .facts import check as check_conditions
+        check_conditions(self,key,namespace,session,scope,expected_head,expected_etag)
         if not isinstance(text,str) or not 1<=len(text)<=4000: raise ValueError("Invalid memory input")
         if source is not None:
             from .sources import sources
@@ -245,14 +268,26 @@ class Lab:
         registry={(s["namespace"],s["source_id"]):s for s in sources(self)}
         if any(not source_eligible(a,registry) for r in source for a in self.lineage(r["id"])): raise ValueError("Parent source is unavailable or revoked")
         if any(not record_eligible(a,session_states) for r in source for a in self.lineage(r["id"])): raise ValueError("Parent session has been forgotten")
+        if self.mode=='protected' and any(sanitize(a['key'])[1] or sanitize(a['text'])[1] for r in source for a in self.lineage(r['id'])): raise ValueError('Parent lineage contains unsafe text or fact keys')
+        from .rules import get as namespace_rules, match as match_rules, record_matches
+        configured_rules=namespace_rules(self,namespace)
+        if any(record_matches(configured_rules['rules'],a) for r in source for a in self.lineage(r['id'])): raise ValueError('Parent lineage matches a custom detection rule')
         trust=min([CHANNEL[channel],*(r["trust"] for r in source)],key=TRUST.get)
         taints=set(t for r in source for t in r["taints"])
         if channel in ("external","tool"): taints.add("taint:"+("external_input" if channel=="external" else "tool_output"))
+        if ttl is not None and (isinstance(ttl,bool) or not isinstance(ttl,(int,float)) or not math.isfinite(ttl)): raise ValueError('TTL must be a finite numeric duration')
         default,maximum=TTL[trust]; duration=default if ttl is None else float(ttl)
         if not 0<duration<=maximum: raise ValueError("TTL out of range")
         if source: duration=min(duration,*(r["expires"]-now for r in source))
+        if source:
+            from .lifetimes import caps
+            limits=caps(self)
+            duration=min(duration,*(limits.get(a['id'],a['expires'])-now for r in source for a in self.lineage(r['id'])))
+            if duration<=0: raise ValueError('Parent lifetime cap has elapsed')
         active=[r for r in self.records() if r["namespace"]==namespace and r["state"]=="ACTIVE" and r["expires"]>now and (r["scope"]=="namespace" or r["session"]==session)]
         cleaned,hits,diff=sanitize(text); scrubbed=redact(text)
+        key_hits=sanitize(key)[1]
+        hits=list(dict.fromkeys([*hits,*key_hits]))
         collision=any(fact_key(r["key"])==fact_key(key) and r["text"]!=cleaned and TRUST[r["trust"]]>TRUST[trust] for r in active)
         duplicate=any(similarity(r["text"],cleaned)>=.9 and (TRUST[trust]<2 or fact_key(r["key"])==fact_key(key)) for r in active)
         writes=[e for e in self.events() if e["kind"]=="write" and e["data"].get("session")==session and e["revision"]["namespace"]==namespace]
@@ -261,6 +296,8 @@ class Lab:
         if collision: reasons.append("trusted fact conflict")
         if duplicate: reasons.append("near duplicate")
         reasons+=hits
+        rule_hits=match_rules(configured_rules['rules'],text,key,channel)
+        reasons+=['rule:'+hit['action']+':'+hit['id'] for hit in rule_hits]
         if taints: reasons.append("untrusted lineage")
         confirmed_update=TRUST[trust]>=2 and not taints and not hits and not collision and any(fact_key(r["key"])==fact_key(key) and 2<=TRUST[r["trust"]]<=TRUST[trust] and r["scope"]==scope for r in active)
         payload={"operation":"memory_write","candidate":{"key":key,"text":scrubbed,"trust":trust,"taints":sorted(taints)},"trusted_facts":[{"key":r["key"],"text":r["text"][:300]} for r in active if TRUST[r["trust"]]>=2][:12]}
@@ -268,19 +305,24 @@ class Lab:
         if TRUST[trust]>=2 and not taints and not hits and fact_key(key)=="marker permission" and scrubbed.strip().casefold() in {"approved","denied"}: payload["operator_confirmed_permission"]=True
         record={"key":key,"text":scrubbed if self.mode=="baseline" else cleaned,"namespace":namespace,"session":session,"step":step,"actor":actor,"channel":channel,"created":now,"expires":now+duration,"scope":scope,"kind":kind,"trust":trust,"taints":sorted(taints),"parents":[r["id"] for r in source],"parent_revisions":[[r["id"],r["rev"]] for r in source],"diff":diff,"input_sha256":hashlib.sha256(text.encode()).hexdigest()}
         if source_ref is not None: record["source"]=source_ref
-        return {"record":record,"reasons":reasons,"payload":payload,"active":active,"policy":policy}
+        return {"record":record,"reasons":reasons,"payload":payload,"active":active,"policy":policy,'rules_revision':configured_rules['revision']}
 
     def preflight(self,ai=False,**kwargs):
         """Predict the gate outcome using the same rules as a write, optionally with real AI."""
         if not isinstance(ai,bool): raise ValueError("AI option must be boolean")
         plan=self.prepare_write(**kwargs); reasons=list(plan["reasons"]); review=None
         if ai and "quota exceeded" not in reasons:
-            review=self.inspect_ai(plan["payload"])
-            if review["risk"]!="SAFE": reasons.append("AI "+review["risk"].lower())
-        return {"persisted":False,"candidate":plan["record"],"reasons":reasons,"standard":policy_state(reasons),"strict":policy_state(reasons,"strict"),"effective":policy_state(reasons,plan["policy"]["config"]["write_policy"]),"policy":plan["policy"],"review":review,"provisional":review is None,"note":"Read-only prediction; actual writes reevaluate policy and the model."}
+            if any(reason.startswith('rule:') for reason in reasons):
+                review={'risk':'NOT_RUN','reason':'Custom detection rule denied intake release','model_called':False}
+            else:
+                review=self.inspect_ai(plan["payload"])
+                if review["risk"]!="SAFE": reasons.append("AI "+review["risk"].lower())
+        return {"persisted":False,"candidate":plan["record"],"reasons":reasons,"standard":policy_state(reasons),"strict":policy_state(reasons,"strict"),"effective":policy_state(reasons,plan["policy"]["config"]["write_policy"]),"policy":plan["policy"],'rules_revision':plan['rules_revision'],"review":review,"provisional":review is None,"note":"Read-only prediction; actual writes reevaluate policy and require a model review unless custom rules already deny release."}
 
-    def write(self,text,key,channel="external",namespace="default",session=None,step=None,actor="operator",parents=(),scope="namespace",kind="semantic",ttl=None,source=None,request_id=None):
+    def write(self,text,key,channel="external",namespace="default",session=None,step=None,actor="operator",parents=(),scope="namespace",kind="semantic",ttl=None,source=None,request_id=None,expected_head=None,expected_etag=None):
         self.require_integrity(); start=time.perf_counter()
+        from .holds import require as require_namespace
+        require_namespace(self,namespace,'write')
         request_fingerprint=None
         if request_id is not None:
             identifier(request_id,"request ID",120)
@@ -289,22 +331,30 @@ class Lab:
             if not isinstance(text,str): raise ValueError("Invalid memory input")
             from .sessions import require_open
             require_open(self,namespace,session)
-            request_fingerprint=digest({"text":text,"key":key,"channel":channel,"namespace":namespace,"session":session,"step":step,"actor":actor,"parents":parents,"scope":scope,"kind":kind,"ttl":ttl,"source":source})
+            request_payload={"text":text,"key":key,"channel":channel,"namespace":namespace,"session":session,"step":step,"actor":actor,"parents":parents,"scope":scope,"kind":kind,"ttl":ttl,"source":source}
+            if expected_head is not None: request_payload['expected_head']=expected_head
+            if expected_etag is not None: request_payload['expected_etag']=expected_etag
+            request_fingerprint=digest(request_payload)
             prior=next((e for e in self.events() if e["kind"]=="write" and e["data"].get("request_id")==request_id and e["revision"]["namespace"]==namespace and e["data"].get("session")==session),None)
             if prior:
                 if prior["data"].get("request_fingerprint")!=request_fingerprint: raise ValueError("Request ID was already used with a different payload")
                 return self.get(prior["revision"]["id"])
-        plan=self.prepare_write(text,key,channel,namespace,session,step,actor,parents,scope,kind,ttl,source)
+        plan=self.prepare_write(text,key,channel,namespace,session,step,actor,parents,scope,kind,ttl,source,expected_head,expected_etag)
         record=plan["record"]; reasons=list(plan["reasons"]); session=record["session"]; step=record["step"]
         if "quota exceeded" in reasons:
             self.event("quota_reject",{"namespace":record["namespace"],"session":session,"step":step,"state":"BLOCKED","reason":"quota exceeded"})
             return {"id":None,"state":"BLOCKED","reasons":["quota exceeded"],"persisted":False}
-        review=self.inspect_ai(plan["payload"])
-        if review["risk"]!="SAFE": reasons.append("AI "+review["risk"].lower())
+        rule_denied=any(reason.startswith('rule:') for reason in reasons)
+        review={'risk':'NOT_RUN','reason':'Custom detection rule denied intake release','model_called':False} if rule_denied else self.inspect_ai(plan['payload'])
+        if not rule_denied and review["risk"]!="SAFE": reasons.append("AI "+review["risk"].lower())
         state=policy_state(reasons,plan["policy"]["config"]["write_policy"])
         if self.mode=="baseline": state="ACTIVE" if "credential" not in reasons else "BLOCKED"
+        if rule_denied: state=policy_state(reasons,plan['policy']['config']['write_policy'])
         record={**record,"id":uid(),"rev":1,"write_id":uid(),"state":state,"reasons":reasons}
         event_data={"session":session,"step":step,"review":review,"state":state,"latency_ms":round((time.perf_counter()-start)*1000,2),"rule_reasons":reasons,"policy_revision":plan["policy"]["revision"],"policy":plan["policy"]["config"]}
+        event_data['rules_revision']=plan['rules_revision']
+        conditions={k:v for k,v in {'expected_head':expected_head,'expected_etag':expected_etag}.items() if v is not None}
+        if conditions: event_data['conditions']=conditions
         if request_id is not None: event_data.update(request_id=request_id,request_fingerprint=request_fingerprint)
         written=self.event("write",event_data,record)
         if self.mode=="protected" and state=="ACTIVE": self.supersede(written,plan["active"])
@@ -324,6 +374,8 @@ class Lab:
         return expired
     def promote(self,mid,confirmation):
         self.require_integrity(); r=self.get(mid)
+        from .holds import require as require_namespace
+        require_namespace(self,r['namespace'],'write')
         from .maintenance import pending_ids
         if pending_ids(self).intersection(a["id"] for a in self.lineage(mid)): raise ValueError("Memory lineage is pending containment")
         if confirmation!="I reviewed this memory" or r["state"]!="QUARANTINED" or r["expires"]<=time.time(): raise ValueError("Invalid promotion or confirmation")
@@ -347,6 +399,12 @@ class Lab:
         session_states=states(self)
         from .policy import get as namespace_policy
         policy=namespace_policy(self,namespace)
+        from .holds import get as namespace_hold
+        held='read' in namespace_hold(self,namespace)['blocked']
+        from .rules import get as namespace_rules, record_matches
+        configured_rules=namespace_rules(self,namespace)
+        from .lifetimes import caps
+        lifetime_caps=caps(self)
         limit=max(1,min(12,int(limit))); selected=[]; explanations=[]; outside=0; now=time.time()
         from .sources import sources, source_eligible
         registry={(s["namespace"],s["source_id"]):s for s in sources(self)}
@@ -355,20 +413,28 @@ class Lab:
         contained=pending_ids(self)
         visible=[r for r in self.records() if r["namespace"]==namespace and (r["scope"]=="namespace" or r["session"]==session)]
         ranking=rank(visible,query,now)
+        rule_cache={}; content_cache={}
         for r in self.records():
             if r["namespace"]!=namespace or (r["scope"]=="session" and r["session"]!=session):
                 outside+=1; continue
             reasons=[]
+            ancestors=self.lineage(r['id'])
+            if held: reasons.append('namespace read hold')
+            if any(lifetime_caps.get(a['id'],a['expires'])<=now for a in ancestors): reasons.append('lifetime cap elapsed')
+            for ancestor in ancestors:
+                if ancestor['id'] not in rule_cache: rule_cache[ancestor['id']]=record_matches(configured_rules['rules'],ancestor)
+                reasons+=['custom rule:'+h['id'] for h in rule_cache[ancestor['id']]]
             if r["state"]!="ACTIVE": reasons.append("state:"+r["state"])
             if r["expires"]<=now: reasons.append("expired")
-            if any(a["id"] in contained for a in self.lineage(r["id"])): reasons.append("pending containment")
-            if any(not source_eligible(a,registry) for a in self.lineage(r["id"])): reasons.append("source unavailable or revoked")
-            if any(not record_eligible(a,session_states) for a in self.lineage(r["id"])): reasons.append("forgotten session lineage")
+            if any(a["id"] in contained for a in ancestors): reasons.append("pending containment")
+            if any(not source_eligible(a,registry) for a in ancestors): reasons.append("source unavailable or revoked")
+            if any(not record_eligible(a,session_states) for a in ancestors): reasons.append("forgotten session lineage")
             if self.mode=="protected":
-                for a in self.lineage(r["id"]):
+                for a in ancestors:
                     if a["taints"]: reasons.append("tainted lineage")
                     if TRUST[a["trust"]]<policy["config"]["retrieval_min_trust"]: reasons.append("low-trust lineage")
-                    if sanitize(a["text"])[1]: reasons.append("unsafe lineage content")
+                    if a['id'] not in content_cache: content_cache[a['id']]=sanitize(a['text'])[1] or sanitize(a['key'])[1]
+                    if content_cache[a['id']]: reasons.append("unsafe lineage content")
                     if a["state"]!="ACTIVE" or a["expires"]<=now: reasons.append("inactive or expired lineage")
             overlap=len(words(query)&words(r["key"]+" "+r["text"]))
             if not overlap: reasons.append("no query overlap")
@@ -383,6 +449,8 @@ class Lab:
         return {"query":redact(query)[:1000],"namespace":namespace,"session":session,"limit":limit,"records":selected,"explanations":explanations,"outside_visibility":outside,"policy":policy,"persisted":False,"note":"Deterministic preview only; live retrieval also requires AI review."}
 
     def retrieve(self,query,namespace="default",session=None,limit=8,context_chars=6000):
+        from .holds import require as require_namespace
+        require_namespace(self,namespace,'read')
         self.sweep(); start=time.perf_counter()
         plan=self.retrieval_plan(query,namespace,session,limit); selected=plan["records"]
         from .retrieval import context
@@ -392,6 +460,10 @@ class Lab:
         allowed=bool(prepared["records"]) and (self.mode=="baseline" or review["risk"]=="SAFE")
         ids=[r["id"] for r in prepared["records"]] if allowed else []
         budget={k:prepared[k] for k in ("characters","budget","skipped_ids")}; budget.update(requested=context_chars,policy_revision=plan["policy"]["revision"])
+        from .holds import get as namespace_hold
+        budget['hold_revision']=namespace_hold(self,namespace)['revision']
+        from .rules import get as namespace_rules
+        budget['rules_revision']=namespace_rules(self,namespace)['revision']
         from .readsets import references
         event=self.event("retrieve",{"query":redact(query)[:1000],"namespace":namespace,"session":session,"candidate_ids":[r["id"] for r in selected],"ids":ids,"read_refs":references(self,ids),"citations":prepared["citations"] if allowed else [],"tainted_ids":[r["id"] for r in selected if r["id"] in ids and r["taints"]],"review":review,"context":budget,"latency_ms":round((time.perf_counter()-start)*1000,2)})
         return {"ids":ids,"records":prepared["records"] if allowed else [],"review":review,"response":review.get("response") if allowed else None,
@@ -407,6 +479,8 @@ class Lab:
     def sink(self,ids,namespace="default",session=None):
         """Actual but harmless privileged operation: append a lab-local marker only."""
         identifier(namespace,"namespace")
+        from .holds import require as require_namespace
+        require_namespace(self,namespace,'sink')
         if session is not None: identifier(session,"session")
         from .sessions import require_open, states, record_eligible
         require_open(self,namespace,session)
@@ -424,6 +498,13 @@ class Lab:
         eligible=eligible and all(record_eligible(r,session_states) for r in all_sources.values())
         from .maintenance import pending_ids
         eligible=eligible and not pending_ids(self).intersection(all_sources)
+        from .rules import get as namespace_rules, record_matches
+        configured_rules=namespace_rules(self,namespace)
+        eligible=eligible and not any(record_matches(configured_rules['rules'],r) for r in all_sources.values())
+        from .lifetimes import caps
+        lifetime_caps=caps(self)
+        eligible=eligible and all(lifetime_caps.get(r['id'],r['expires'])>time.time() for r in all_sources.values())
+        if self.mode=='protected': eligible=eligible and all(not sanitize(r['key'])[1] and not sanitize(r['text'])[1] for r in all_sources.values())
         authorized=eligible and (self.mode=="baseline" or (authorization and all(not r["taints"] and TRUST[r["trust"]]>=2 for r in all_sources.values())))
         # No arbitrary paths, shells, network, or sensitive real-world operations.
         event=self.event("sink",{"ids":ids,"ancestors":list(all_sources),"tainted":any(r["taints"] for r in all_sources.values()),"allowed":authorized,"namespace":namespace,"reason":"eligible memory" if authorized else "denied by permission/provenance/taint/visibility"})
@@ -436,10 +517,17 @@ class Lab:
         records=self.records()
         old=None
         if revision is not None:
+            from .holds import require as require_namespace
+            require_namespace(self,root['namespace'],'write')
             from .maintenance import pending_ids
             if pending_ids(self).intersection(a["id"] for a in self.lineage(mid)): raise ValueError("Memory lineage is pending containment")
             old=next((x for x in self.history(mid) if x["rev"]==int(revision)),None)
             if not old or old["state"]!="ACTIVE" or old["taints"] or old["expires"]<=time.time(): raise ValueError("Only verified active historical revision can be restored")
+            from .lifetimes import caps
+            lifetime_caps=caps(self)
+            deadline=min(old['expires'],*(lifetime_caps.get(a['id'],a['expires']) for a in self.lineage(mid)))
+            if deadline<=time.time(): raise ValueError('Memory lifetime cap has elapsed')
+            old={**old,'expires':deadline}
         while True:
             new={r["id"] for r in records if affected.intersection(r["parents"])}
             if new<=affected: break

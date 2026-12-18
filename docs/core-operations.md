@@ -1,5 +1,9 @@
 # Core operations and recovery
 
+For namespace holds, literal rule deployment, memory rescanning, lifetime caps,
+selective evidence sharing and conditional writes, see
+[Operator safety and evidence workflows](operator-workflows.md).
+
 These additions operate on actual files, records, revisions and receipts. Their
 checks require no model. Protected memory writes and answer generation continue
 to use the existing pinned CUDA reviewer and fail closed when it is unavailable.

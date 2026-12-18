@@ -19,6 +19,12 @@ from .textguard import analyze as inspect_text
 from .changes import changes
 from .forks import fork
 from .experiment_review import rejudge as rejudge_test, compare as compare_tests, audit as audit_tests
+from .holds import get as namespace_hold, configure as configure_hold
+from .rules import get as namespace_rules, configure as configure_rules, inspect as inspect_rules, preview as preview_rules
+from .scans import scan as memory_scan, contain as scan_contain
+from .lifetimes import plan as lifetime_plan, apply as lifetime_apply, resume as lifetime_resume, history as lifetime_history
+from .capsules import create as capsule_create, verify as capsule_verify, check_local as capsule_check
+from .facts import state as fact_state
 
 def serve(path,gpu,port=8794):
     lock=threading.RLock(); token=secrets.token_urlsafe(32); assets=Path(__file__).parent
@@ -71,6 +77,11 @@ def serve(path,gpu,port=8794):
                         elif route.path=="/api/search": result=search(lab,param("query",""),param("namespace","default"),param("session"),param("limit",20),param("include_ineligible","false")=="true")
                         elif route.path=="/api/evaluation": result=load_evaluation(Path(path).parent/"evaluations",param("id"))
                         elif route.path=="/api/policy": result=namespace_policy(lab,param("namespace","default"))
+                        elif route.path=="/api/namespace-hold": result=namespace_hold(lab,param('namespace','default'))
+                        elif route.path=="/api/rules": result=namespace_rules(lab,param('namespace','default'))
+                        elif route.path=="/api/memory-scan": result=memory_scan(lab,param('namespace','default'),param('session'),param('include_inactive','false')=='true',q.get('id'),int(param('max_findings',1000)),int(param('max_ancestors',10000)))
+                        elif route.path=="/api/lifetimes": result=lifetime_history(lab,param('namespace','default'))
+                        elif route.path=='/api/fact-state': result=fact_state(lab,param('key'),param('namespace','default'),param('session'),param('scope','namespace'))
                         elif route.path=="/api/conflicts": result=conflicts(lab,param("namespace","default"),param("session"))
                         elif route.path=="/api/containment": result=bulk_status(lab,param("namespace","default"))
                         elif route.path=="/api/read-set": result=readset(lab,param("namespace","default"),param("session"))
@@ -84,13 +95,14 @@ def serve(path,gpu,port=8794):
             if not self.allowed_host() or self.headers.get("X-Lab-Token")!=token: return self.send({"error":"Invalid origin or token"},403)
             try:
                 length=int(self.headers.get("Content-Length","0"))
-                if not 0<length<=(8*1024*1024 if self.path=="/api/evidence-verify" else 256000 if self.path in {"/api/document-plan","/api/source-update-plan","/api/inspect-text","/api/jobs/submit","/api/jobs/resume"} else 65536): raise ValueError("Invalid request length")
+                if not 0<length<=(8*1024*1024 if self.path in {'/api/evidence-verify','/api/capsule-verify','/api/capsule-check'} else 256000 if self.path in {"/api/document-plan","/api/source-update-plan","/api/inspect-text","/api/jobs/submit","/api/jobs/resume"} else 65536): raise ValueError("Invalid request length")
                 data=json.loads(self.rfile.read(length))
                 if not isinstance(data,dict): raise ValueError("JSON object required")
                 if self.path=="/api/jobs/submit": return self.send(jobs.submit(data.get("kind"),data.get("payload",{})),202)
                 if self.path=="/api/jobs/cancel": return self.send(jobs.cancel(data.get("id")))
                 if self.path=="/api/jobs/resume": return self.send(jobs.resume(data.get("id"),data.get("payload")),202)
                 if self.path=="/api/evidence-verify": return self.send(verify_evidence(data))
+                if self.path=='/api/capsule-verify': return self.send(capsule_verify(data))
                 if self.path=="/api/test-plan": return self.send(test_plan(data))
                 if self.path=="/api/inspect-text": return self.send(inspect_text(**data))
                 if self.path=="/api/test-rejudge":
@@ -133,6 +145,16 @@ def serve(path,gpu,port=8794):
                         elif self.path=="/api/session-close": result=close_session(lab,**data)
                         elif self.path=="/api/session-forget": result=forget_session(lab,**data)
                         elif self.path=="/api/policy": result=configure_policy(lab,**data)
+                        elif self.path=="/api/namespace-hold": result=configure_hold(lab,**data)
+                        elif self.path=="/api/rules": result=configure_rules(lab,**data)
+                        elif self.path=="/api/rules-inspect": result=inspect_rules(lab,**data)
+                        elif self.path=='/api/rules-preview': result=preview_rules(lab,**data)
+                        elif self.path=="/api/scan-contain": result=scan_contain(lab,**data)
+                        elif self.path=="/api/lifetime-plan": result=lifetime_plan(lab,**data)
+                        elif self.path=="/api/lifetime-apply": result=lifetime_apply(lab,**data)
+                        elif self.path=="/api/lifetime-resume": result=lifetime_resume(lab,**data)
+                        elif self.path=='/api/capsule': result=capsule_create(lab,**data)
+                        elif self.path=='/api/capsule-check': result=capsule_check(lab,data)
                         elif self.path=="/api/bulk-plan": result=bulk_plan(lab,**data)
                         elif self.path=="/api/bulk-apply": result=bulk_apply(lab,**data)
                         elif self.path=="/api/bulk-resume": result=bulk_resume(lab,**data)

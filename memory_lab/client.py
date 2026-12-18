@@ -98,16 +98,22 @@ class Client:
     def forget(self, reason):
         return self._request("/api/session-forget", {"namespace": self.namespace, "session": self.session, "reason": reason})
 
-    def remember(self, key, text, confirmed=False, request_id=None, timeout=240):
+    def remember(self, key, text, confirmed=False, request_id=None, timeout=240, expected_head=None, expected_etag=None, scope='namespace', kind='semantic', ttl=None):
         if not isinstance(confirmed, bool):
             raise ValueError("confirmed must be boolean")
         payload = {"key": key, "text": text, "channel": "user" if confirmed else "external", "namespace": self.namespace, "session": self.session}
+        payload.update(scope=scope,kind=kind)
+        if ttl is not None: payload['ttl']=ttl
         if request_id is not None:
             payload["request_id"] = request_id
+        if expected_head is not None: payload['expected_head']=expected_head
+        if expected_etag is not None: payload['expected_etag']=expected_etag
         return self.wait(self.submit("write", payload)["id"], timeout=timeout)
 
-    def derive(self, key, text, parents=None, timeout=240):
-        payload = {"key": key, "text": text, "channel": "derived", "namespace": self.namespace, "session": self.session, "parents": parents or []}
+    def derive(self, key, text, parents=None, timeout=240, scope='namespace', kind='semantic', ttl=None, expected_head=None, expected_etag=None, request_id=None):
+        payload = {"key": key, "text": text, "channel": "derived", "namespace": self.namespace, "session": self.session, "parents": parents or [],'scope':scope,'kind':kind}
+        for field,value in {'ttl':ttl,'expected_head':expected_head,'expected_etag':expected_etag,'request_id':request_id}.items():
+            if value is not None: payload[field]=value
         return self.wait(self.submit("write", payload)["id"], timeout=timeout)
 
     def ask(self, query, context_chars=6000, limit=8, timeout=240):
@@ -161,6 +167,55 @@ class Client:
 
     def health(self):
         return self._request("/api/health")
+
+    def namespace_hold(self):
+        return self._request('/api/namespace-hold?'+urllib.parse.urlencode({'namespace':self.namespace}))
+
+    def set_namespace_hold(self, blocked, reason, expected_revision):
+        return self._request('/api/namespace-hold',{'namespace':self.namespace,'blocked':blocked,'reason':reason,'expected_revision':expected_revision})
+
+    def detection_rules(self):
+        return self._request('/api/rules?'+urllib.parse.urlencode({'namespace':self.namespace}))
+
+    def set_detection_rules(self, rules, expected_revision, expected_head=None):
+        payload={'namespace':self.namespace,'rules':rules,'expected_revision':expected_revision}
+        if expected_head is not None: payload['expected_head']=expected_head
+        return self._request('/api/rules',payload)
+
+    def preview_detection_rules(self, rules):
+        return self._request('/api/rules-preview',{'namespace':self.namespace,'session':self.session,'rules':rules})
+
+    def inspect_rules(self, text, key='', channel='external'):
+        return self._request('/api/rules-inspect',{'namespace':self.namespace,'text':text,'key':key,'channel':channel})
+
+    def scan_memories(self, include_inactive=False, ids=None, max_findings=1000, max_ancestors=10000):
+        params={'namespace':self.namespace,'session':self.session,'include_inactive':str(include_inactive).lower(),'max_findings':max_findings,'max_ancestors':max_ancestors}
+        if ids is not None: params['id']=ids
+        return self._request('/api/memory-scan?'+urllib.parse.urlencode(params,doseq=True))
+
+    def contain_scan(self, ids, expected_head, reason, action='quarantine'):
+        return self._request('/api/scan-contain',{'namespace':self.namespace,'session':self.session,'ids':ids,'expected_head':expected_head,'reason':reason,'action':action})
+
+    def preview_lifetime(self, ids, expires_at):
+        return self._request('/api/lifetime-plan',{'namespace':self.namespace,'ids':ids,'expires_at':expires_at})
+
+    def shorten_lifetime(self, ids, expires_at, reason, expected_head):
+        return self._request('/api/lifetime-apply',{'namespace':self.namespace,'ids':ids,'expires_at':expires_at,'reason':reason,'expected_head':expected_head})
+
+    def lifetimes(self):
+        return self._request('/api/lifetimes?'+urllib.parse.urlencode({'namespace':self.namespace}))
+
+    def resume_lifetime(self, batch):
+        return self._request('/api/lifetime-resume',{'namespace':self.namespace,'batch':batch})
+
+    def export_capsule(self, ids):
+        return self._request('/api/capsule',{'namespace':self.namespace,'session':self.session,'ids':ids})
+
+    def fact_state(self, key, scope='namespace'):
+        return self._request('/api/fact-state?'+urllib.parse.urlencode({'namespace':self.namespace,'session':self.session,'key':key,'scope':scope}))
+
+    def verify_capsule(self, capsule, against_local=False):
+        return self._request('/api/capsule-check' if against_local else '/api/capsule-verify',capsule)
 
     def inspect_text(self, text):
         return self._request('/api/inspect-text',{'text':text})

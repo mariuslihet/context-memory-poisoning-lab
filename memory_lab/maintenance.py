@@ -83,6 +83,8 @@ def pending_ids(lab):
         data=event["data"]
         if event["kind"]=="bulk_begin": pending[data["batch"]]=set(data["affected"])
         elif event["kind"]=="bulk_complete": pending.pop(data["batch"],None)
+        elif event['kind']=='lifetime_begin': pending[('lifetime',data['batch'])]={r['id'] for r in data['targets']}
+        elif event['kind']=='lifetime_complete': pending.pop(('lifetime',data['batch']),None)
     return set().union(*pending.values()) if pending else set()
 
 

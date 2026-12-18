@@ -4,6 +4,13 @@ For guided, editable tests, open **Testing lab** in the app. It offers eight exa
 
 An offline Windows research lab for persistent agent-memory security. It has a real SQLite store, a local web dashboard, hash-linked revisions and a real Qwen2.5 7B Instruct GGUF classifier and responder running through llama.cpp CUDA. No model responses are mocked, synthesized by rules, or cached as canned output. Model failures are explicit and fail closed in protected mode.
 
+Core operator workflows now include namespace holds, versioned literal rules,
+read-only rule deployment previews, memory rescans and containment, permanent
+usable-lifetime caps, selective authenticated provenance capsules, and
+conditional writes using fact tokens or ledger heads. Operator rules can deny
+intake before inference; those records explicitly say `NOT_RUN` rather than
+claiming a model verdict. See [operator workflows](docs/operator-workflows.md).
+
 ## Prerequisites
 
 - Windows x64 with PowerShell.

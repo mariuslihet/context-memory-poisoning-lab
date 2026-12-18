@@ -84,6 +84,8 @@ def source_eligible(record, registry):
 
 def ingest(lab, text, title, source_id, namespace="default", chunk_size=1800, progress=None, cancel=None, expected_version=_UNSET):
     lab.require_integrity()
+    from .holds import require as require_namespace
+    require_namespace(lab,namespace,'write')
     plan = document_plan(text, title, source_id, namespace, chunk_size)
     source = next((s for s in sources(lab, namespace) if s["source_id"] == source_id), None)
     if expected_version is not _UNSET:
@@ -99,6 +101,13 @@ def ingest(lab, text, title, source_id, namespace="default", chunk_size=1800, pr
         raise ValueError("Resume must use the original title and chunk size")
     if version and version["state"] == "COMPLETE":
         return {"source_id": source_id, "version": plan["version"], "complete": True, "reused": True, "receipts": version["receipts"], "processed": len(version["receipts"]), "total": len(plan["chunks"])}
+    from .rules import get as namespace_rules, match as match_rules
+    configured_rules=namespace_rules(lab,namespace)
+    document_hits=match_rules(configured_rules['rules'],text,title,'external')
+    if document_hits:
+        lab.event('document_denied',{'namespace':namespace,'source_id':source_id,'version':plan['version'],'rules_revision':configured_rules['revision'],'matches':document_hits})
+        return {'source_id':source_id,'version':plan['version'],'complete':False,'denied':True,'processed':0,'total':len(plan['chunks']),'receipts':[],
+                'matches':document_hits,'model_called':False,'note':'Complete document matched an operator rule; intake stopped before chunk writes or inference.'}
     if not version:
         lab.event("source_begin", {k: plan[k] for k in ("source_id", "title", "namespace", "version", "chunk_size", "characters", "redacted", "chunk_manifest")} | {"chunks": len(plan["chunks"])})
     receipts = list(version["receipts"]) if version else []
@@ -187,6 +196,9 @@ def update_plan(lab, text, title, source_id, namespace='default', chunk_size=180
     """Preview real source changes and the lineage that replacement would deny."""
     lab.require_integrity()
     candidate=document_plan(text,title,source_id,namespace,chunk_size)
+    from .rules import get as namespace_rules, match as match_rules
+    configured_rules=namespace_rules(lab,namespace)
+    document_hits=match_rules(configured_rules['rules'],text,title,'external')
     source=next((s for s in sources(lab,namespace) if s['source_id']==source_id),None)
     active=source['active_version'] if source else None
     before=_version_text(lab,source,active) if active else ''
@@ -203,7 +215,7 @@ def update_plan(lab, text, title, source_id, namespace='default', chunk_size=180
     if known and (known['title']!=title or known['chunk_size']!=chunk_size):
         raise ValueError('Resume must use the original title and chunk size')
     change='revoked' if source and source['revoked'] else 'unchanged' if active==candidate['version'] else 'resume' if known and known['state']=='IMPORTING' else 'update' if active else 'new'
-    return {'source_id':source_id,'namespace':namespace,'change':change,'expected_version':active,'candidate_version':candidate['version'],
+    return {'source_id':source_id,'namespace':namespace,'change':change,'expected_version':active,'candidate_version':candidate['version'],'rule_matches':document_hits,'rule_denied':bool(document_hits) and not bool(known and known['state']=='COMPLETE'),'rules_revision':configured_rules['revision'],
             'title':title,'chunk_size':chunk_size,'chunks':len(candidate['chunks']),'redacted':candidate['redacted'],
             'affected_ids':sorted(affected),'diff':_diff(before,after),'external_only':True,'model_called':False,'persisted':False,
             'note':'Pass expected_version to intake to reject a stale replacement. Existing content remains active until the replacement completes.'}
