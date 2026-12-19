@@ -4,6 +4,8 @@
 flowchart TD
     U[Local operator or external memory text] --> Gate[Write gate: IDs, provenance, redaction, trust and TTL]
     Gate --> Review[Private llama.cpp CUDA inspector]
+    Gate --> Offline[Explicit external quarantine intake: NOT_RUN]
+    Offline --> Store
     Gate --> Policy[Deterministic policy kernel]
     Review -->|Advisory classification only| Policy
     Policy -->|Allowed| Store[(SQLite revision history)]
@@ -16,6 +18,8 @@ flowchart TD
     Sink -->|Confirmed current permission and clean lineage| Marker[Lab-local JSONL marker]
     Sink -->|Blocked| Audit
     Audit --> Forensics[Snapshot, lineage, rollback, replay, metrics]
+    Audit --> Cases[Revision-bound incident evidence and exposure tracing]
+    Audit --> Recovery[Durable intake and restrictive cascade recovery]
 ```
 
 - **Operator boundary:** the local operator sets the input channel. External data and tool output never confer operator trust. Directly confirmed facts may supersede obsolete same-key facts without permitting a lower-trust overwrite.
@@ -23,5 +27,17 @@ flowchart TD
 - **Persistence boundary:** revisions are append-only. Each envelope and provenance header is covered by SHA-256 and BLAKE3. Events contain the previous event hash; a separate JSONL mirror is compared during verification.
 - **Sink boundary:** the only action is an append to a lab-local marker. It requires the current high-trust explicit marker permission and no taint in any ancestor. The baseline uses separate databases and is deliberately vulnerable for the experiment.
 - **Failure boundary:** modified ledgers and unavailable or malformed inference fail closed. No network service, shell action, external tool, or production secret is needed.
+
+Explicit offline intake can persist only external quarantined/blocked evidence;
+its durable review receipt records that no model ran. Structured imports and
+grouped documents build on that path without granting trust. Case disposition
+changes investigation metadata only. Recorded context exposure remains distinct
+from both candidate selection and evidence that a model was influenced.
+
+Source/session deny plans capture current affected revisions. Their durable
+gates precede cascades, and recovery finishes only restrictive state changes.
+New import, case and recovery receipts receive semantic checks as part of local
+and portable ledger verification. Literal URL host inspection performs no
+network operation; host rules use the existing deterministic policy gates.
 
 See threat-model.md and feature-coverage.md for limits and controls.

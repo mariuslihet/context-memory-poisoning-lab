@@ -1,7 +1,7 @@
 """Shorten usable memory lifetime with durable caps and resumable cascades."""
 import math
 import time
-from .store import identifier, redact, uid
+from .store import identifier, redact, uid, operator_reason
 
 
 def caps(lab):
@@ -54,7 +54,7 @@ def history(lab, namespace='default'):
 
 
 def apply(lab, ids, expires_at, reason, expected_head, namespace='default'):
-    if not isinstance(reason,str) or not 1<=len(reason)<=500: raise ValueError('Supply a lifetime change reason of 1-500 characters')
+    reason=operator_reason(reason)
     preview=plan(lab,ids,expires_at,namespace)
     if expected_head!=preview['head']: raise ValueError('Ledger changed; preview the lifetime operation again')
     if not preview['targets']: return {'batch':None,'complete':True,'changed':[],'head':preview['head'],'model_called':False,'reused':True}

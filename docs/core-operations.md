@@ -4,9 +4,14 @@ For namespace holds, literal rule deployment, memory rescanning, lifetime caps,
 selective evidence sharing and conditional writes, see
 [Operator safety and evidence workflows](operator-workflows.md).
 
+For explicit model-free quarantine, structured imports, grouped documents,
+incident evidence, exposure tracing, guarded deny plans, recovery inventory and
+URL host rules, see [Offline intake and investigations](offline-investigations.md).
+
 These additions operate on actual files, records, revisions and receipts. Their
-checks require no model. Protected memory writes and answer generation continue
+checks require no model. Ordinary reviewed writes and answer generation continue
 to use the existing pinned CUDA reviewer and fail closed when it is unavailable.
+Explicit offline intake records `NOT_RUN` and keeps memory blocked/quarantined.
 No dashboard pages, example results or substitute model responses are added.
 
 Run the examples from the project root. Choose your own document, identifiers
@@ -23,7 +28,8 @@ in RAM only. Its persistent fingerprint covers normalized, redacted values,
 including redaction of recognized encoded credentials.
 
 After restart, jobs without completion receipts become `INTERRUPTED`. Nothing
-is replayed automatically. Only document intake and external batches support
+is replayed automatically. Document intake, external batches, offline inboxes
+and grouped corpora support
 explicit resume. Resupply the original parameters; changes to normalized,
 redacted input are rejected. Batch items use stable request IDs, so committed
 items are reused with their original review evidence. Document intake reuses its

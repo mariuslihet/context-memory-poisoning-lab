@@ -27,6 +27,13 @@ from .scans import scan as memory_scan, contain as scan_contain
 from .lifetimes import plan as lifetime_plan, apply as lifetime_apply, resume as lifetime_resume, history as lifetime_history
 from .capsules import write as capsule_write, verify_file as capsule_verify_file, check_local as capsule_check
 from .facts import state as fact_state
+from .inbox import read as inbox_read, plan as inbox_plan, apply as inbox_apply, history as inbox_history, status as inbox_status
+from .incidents import open_case as incident_open, get as incident_get, history as incident_history, update as incident_update, evidence as incident_evidence, contain as incident_contain, check_evidence as incident_check
+from .operations import inventory as recovery_inventory, resume as operation_resume
+from .exposures import trace as exposure_trace
+from .denials import source_plan as source_revoke_plan, session_plan as session_forget_plan
+from .destinations import inspect as destination_inspect, scan as destination_scan
+from .corpora import read_files as corpus_read, plan as corpus_plan, apply as corpus_apply, history as corpus_history, status as corpus_status
 
 def main():
     parser=argparse.ArgumentParser(description="Context / Memory Poisoning Lab")
@@ -38,6 +45,12 @@ def main():
     rp=sub.add_parser("replay"); rp.add_argument("--policy",choices=["standard","strict"],default="standard")
     w=sub.add_parser("write"); w.add_argument("key"); w.add_argument("text"); w.add_argument("--channel",choices=["external","tool","user","system","derived"],default="external"); w.add_argument("--ttl",type=float); w.add_argument("--parents",nargs="*",default=[]); w.add_argument("--scope",choices=["namespace","session"],default="namespace"); w.add_argument("--request-id")
     w.add_argument('--expected-head'); w.add_argument('--expected-etag')
+    s=sub.add_parser('quarantine'); s.add_argument('key'); s.add_argument('text'); s.add_argument('--namespace',default='default'); s.add_argument('--session'); s.add_argument('--request-id'); s.add_argument('--ttl',type=float); s.add_argument('--scope',choices=['namespace','session'],default='namespace'); s.add_argument('--kind',choices=['semantic','episodic','preference'],default='semantic')
+    for name in ('inbox-plan','inbox-import'):
+        s=sub.add_parser(name); s.add_argument('file')
+        if name=='inbox-import': s.add_argument('--import-id',required=True); s.add_argument('--namespace',default='default'); s.add_argument('--session')
+    s=sub.add_parser('inbox-history'); s.add_argument('--namespace',default='default')
+    s=sub.add_parser('inbox-status'); s.add_argument('import_id'); s.add_argument('--namespace',default='default')
     r=sub.add_parser("query"); r.add_argument("query"); r.add_argument("--context-chars",type=int,default=6000); r.add_argument("--limit",type=int,default=8)
     r=sub.add_parser("sink"); r.add_argument("ids",nargs="+")
     for name in ("lineage","history","rollback","promote"):
@@ -49,14 +62,19 @@ def main():
     for name in ("document-plan","ingest","source-update-plan"):
         s=sub.add_parser(name); s.add_argument("file"); s.add_argument("--title",required=True); s.add_argument("--source-id",required=True); s.add_argument("--namespace",default="default"); s.add_argument("--chunk-size",type=int,default=1800)
         if name=='ingest': s.add_argument('--expected-version',default=argparse.SUPPRESS,help='Version returned by source-update-plan; use new for a source with no active version')
+        if name=='ingest': s.add_argument('--intake-mode',choices=['reviewed','quarantine'],default='reviewed')
     s=sub.add_parser("sources"); s.add_argument("--namespace")
     s=sub.add_parser("source-revoke"); s.add_argument("source_id"); s.add_argument("--reason",required=True); s.add_argument("--namespace",default="default")
+    s.add_argument('--expected-head')
+    s=sub.add_parser('source-revoke-plan'); s.add_argument('source_id'); s.add_argument('--namespace',default='default')
+    s=sub.add_parser('session-forget-plan'); s.add_argument('session'); s.add_argument('--namespace',default='default')
     s=sub.add_parser("search"); s.add_argument("query"); s.add_argument("--namespace",default="default"); s.add_argument("--session"); s.add_argument("--limit",type=int,default=20); s.add_argument("--include-ineligible",action="store_true")
     s=sub.add_parser("sessions"); s.add_argument("--namespace")
     s=sub.add_parser("session-open"); s.add_argument("--session"); s.add_argument("--namespace",default="default"); s.add_argument("--title",default="Session")
     for name in ("session-close","session-forget"):
         s=sub.add_parser(name); s.add_argument("session"); s.add_argument("--namespace",default="default")
         if name=="session-forget": s.add_argument("--reason",required=True)
+        if name=='session-forget': s.add_argument('--expected-head')
     s=sub.add_parser("checkpoint"); s.add_argument("directory"); s.add_argument("--label",default="checkpoint")
     s=sub.add_parser("checkpoint-verify"); s.add_argument("directory")
     s=sub.add_parser("checkpoint-restore"); s.add_argument("directory"); s.add_argument("destination")
@@ -105,6 +123,24 @@ def main():
     s=sub.add_parser('capsule-verify'); s.add_argument('file'); s.add_argument('--key-file')
     s=sub.add_parser('capsule-check'); s.add_argument('file')
     s=sub.add_parser('fact-state'); s.add_argument('key'); s.add_argument('--namespace',default='default'); s.add_argument('--session'); s.add_argument('--scope',choices=['namespace','session'],default='namespace')
+    s=sub.add_parser('incident-open'); s.add_argument('ids',nargs='+'); s.add_argument('--title',required=True); s.add_argument('--note',required=True); s.add_argument('--case-id'); s.add_argument('--namespace',default='default'); s.add_argument('--session')
+    s=sub.add_parser('incidents'); s.add_argument('--namespace',default='default'); s.add_argument('--session'); s.add_argument('--status',choices=['OPEN','RESOLVED','DISMISSED'])
+    for name in ('incident','incident-update','incident-evidence','incident-contain'):
+        s=sub.add_parser(name); s.add_argument('case_id'); s.add_argument('--namespace',default='default'); s.add_argument('--session')
+        if name in {'incident-update','incident-contain'}: s.add_argument('--expected-revision',type=int,required=True)
+        if name=='incident-update': s.add_argument('--note',required=True); s.add_argument('--status',choices=['OPEN','RESOLVED','DISMISSED']); s.add_argument('--add-ids',nargs='+')
+        if name=='incident-contain': s.add_argument('--expected-head',required=True); s.add_argument('--reason',required=True); s.add_argument('--action',choices=['quarantine','rollback'],default='quarantine')
+    s=sub.add_parser('recovery-inventory'); s.add_argument('--namespace',default='default'); s.add_argument('--include-complete',action='store_true'); s.add_argument('--limit',type=int,default=100); s.add_argument('--offset',type=int,default=0)
+    s=sub.add_parser('operation-resume'); s.add_argument('operation'); s.add_argument('--expected-head',required=True); s.add_argument('--namespace',default='default')
+    s=sub.add_parser('exposure-trace'); s.add_argument('ids',nargs='+'); s.add_argument('--namespace',default='default'); s.add_argument('--session'); s.add_argument('--include-attempts',action='store_true'); s.add_argument('--limit',type=int,default=100); s.add_argument('--after-seq',type=int,default=0); s.add_argument('--after-hash')
+    s=sub.add_parser('incident-check'); s.add_argument('file')
+    s=sub.add_parser('destination-inspect'); s.add_argument('file')
+    s=sub.add_parser('destination-scan'); s.add_argument('--namespace',default='default'); s.add_argument('--session'); s.add_argument('--ids',nargs='+'); s.add_argument('--max-urls',type=int,default=2048)
+    for name in ('corpus-plan','corpus-import'):
+        s=sub.add_parser(name); s.add_argument('files',nargs='+'); s.add_argument('--corpus-id',required=True); s.add_argument('--namespace',default='default'); s.add_argument('--chunk-size',type=int,default=1800)
+        if name=='corpus-import': s.add_argument('--expected-head')
+    s=sub.add_parser('corpora'); s.add_argument('--namespace',default='default')
+    s=sub.add_parser('corpus-status'); s.add_argument('corpus_id'); s.add_argument('--namespace',default='default')
     args=parser.parse_args(); gpu=GPU(args.manifest,Path(args.db).parent)
     try:
         if args.cmd=="serve": serve(args.db,gpu,args.port); return 0
@@ -116,6 +152,8 @@ def main():
         elif args.cmd=='inspect-text': result=inspect_text(read_document(args.file))
         elif args.cmd=='seal-keygen': result=generate_key(args.file)
         elif args.cmd=='capsule-verify': result=capsule_verify_file(args.file,args.key_file)
+        elif args.cmd=='inbox-plan': result=inbox_plan(inbox_read(args.file))
+        elif args.cmd=='destination-inspect': result=destination_inspect(read_document(args.file))
         elif args.cmd in {"test-plan","test-run"}:
             config_path=Path(args.file)
             if config_path.stat().st_size>65536: raise ValueError("Test setup exceeds 64 KB")
@@ -143,19 +181,28 @@ def main():
                 operations.update({'lifetime-plan':lifetime_plan,'lifetime-apply':lifetime_apply,'lifetime-resume':lifetime_resume,'lifetimes':lifetime_history})
                 operations['capsule-export']=capsule_write
                 operations['fact-state']=fact_state
+                operations.update({'inbox-history':inbox_history,'inbox-status':inbox_status})
+                operations.update({'incident-open':incident_open,'incident':incident_get,'incidents':incident_history,'incident-update':incident_update,'incident-evidence':incident_evidence,'incident-contain':incident_contain,'recovery-inventory':recovery_inventory,'operation-resume':operation_resume})
+                operations['exposure-trace']=exposure_trace
+                operations.update({'source-revoke-plan':source_revoke_plan,'session-forget-plan':session_forget_plan})
+                operations['destination-scan']=destination_scan
+                operations.update({'corpora':corpus_history,'corpus-status':corpus_status})
                 if args.cmd in {"ingest","source-update-plan"}:
                     kwargs["text"]=read_document(kwargs.pop("file"))
                     if kwargs.get('expected_version')=='new': kwargs['expected_version']=None
                     result=(ingest if args.cmd=='ingest' else update_plan)(lab,**kwargs)
+                elif args.cmd=='inbox-import': result=inbox_apply(lab,inbox_read(kwargs.pop('file')),**kwargs)
+                elif args.cmd in {'corpus-plan','corpus-import'}: result=(corpus_plan if args.cmd=='corpus-plan' else corpus_apply)(lab,corpus_read(kwargs.pop('files')),**kwargs)
+                elif args.cmd=='quarantine': result=lab.quarantine(**kwargs)
                 elif args.cmd=='source-diff': result=version_diff(lab,**kwargs)
                 elif args.cmd in {'rules-set','rules-preview'}:
                     rule_path=Path(kwargs.pop('file'))
                     if rule_path.stat().st_size>65536: raise ValueError('Rule file exceeds 64 KB')
                     result=(configure_rules if args.cmd=='rules-set' else preview_rules)(lab,json.loads(rule_path.read_text(encoding='utf-8-sig')),**kwargs)
-                elif args.cmd=='capsule-check':
+                elif args.cmd in {'capsule-check','incident-check'}:
                     with Path(args.file).open('rb') as stream: raw=stream.read(8*1024*1024+1)
                     if len(raw)>8*1024*1024: raise ValueError('Capsule exceeds 8 MB')
-                    result=capsule_check(lab,json.loads(raw.decode('utf-8-sig')))
+                    result=(capsule_check if args.cmd=='capsule-check' else incident_check)(lab,json.loads(raw.decode('utf-8-sig')))
                 elif args.cmd=='audit-seal': result=write_seal(lab,**kwargs)
                 elif args.cmd=='audit-seal-verify': result=verify_seal_file(lab,**kwargs)
                 elif args.cmd=='changes':

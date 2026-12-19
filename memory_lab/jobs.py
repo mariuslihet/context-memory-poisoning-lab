@@ -12,6 +12,8 @@ from .capabilities import validate_batch, reinspect
 from .demo import demo
 from .gpu import verify_manifest
 from .sources import document_plan, ingest
+from .inbox import validate as validate_inbox, apply as inbox_apply
+from .corpora import validate as validate_corpus, apply as corpus_apply
 from .evaluation import evaluate, CASE_NAMES
 from .testing import validate as validate_scenario, plan as scenario_plan, run as run_scenarios
 
@@ -55,8 +57,19 @@ class Jobs:
         if kind=="scenario":
             payload=validate_scenario(payload); total=scenario_plan(payload)["stages"]
         elif kind=="ingest":
-            if set(payload)-{"text","title","source_id","namespace","chunk_size","expected_version"} or not {"text","title","source_id"}<=set(payload): raise ValueError("Invalid document intake parameters")
-            total=len(document_plan(**{k:v for k,v in payload.items() if k!='expected_version'})["chunks"])
+            if set(payload)-{"text","title","source_id","namespace","chunk_size","expected_version","intake_mode"} or not {"text","title","source_id"}<=set(payload): raise ValueError("Invalid document intake parameters")
+            if payload.get('intake_mode','reviewed') not in {'reviewed','quarantine'}: raise ValueError('Invalid intake mode')
+            total=len(document_plan(**{k:v for k,v in payload.items() if k not in {'expected_version','intake_mode'}})["chunks"])
+        elif kind=='corpus':
+            if set(payload)-{'documents','corpus_id','namespace','chunk_size','expected_head'} or not {'documents','corpus_id'}<=set(payload): raise ValueError('Invalid corpus job parameters')
+            checked=validate_corpus(payload['documents'],payload['corpus_id'],payload.get('namespace','default'),payload.get('chunk_size',1800))
+            total=len(checked)
+        elif kind=='inbox':
+            if set(payload)-{'records','import_id','namespace','session'} or not {'records','import_id'}<=set(payload): raise ValueError('Invalid inbox job parameters')
+            payload={**payload,'records':validate_inbox(payload['records']),'namespace':payload.get('namespace','default')}
+            identifier(payload['import_id'],'import ID',120); identifier(payload['namespace'],'namespace')
+            if payload.get('session') is not None: identifier(payload['session'],'session')
+            total=len(payload['records'])
         elif kind=="batch":
             if set(payload)-{"items","namespace"}: raise ValueError("Invalid batch parameters")
             payload={"items":validate_batch(payload.get("items"),payload.get("namespace","default")),"namespace":payload.get("namespace","default")}
@@ -101,7 +114,7 @@ class Jobs:
         with self.lock:
             job=self.items.get(job_id)
             if job is None: raise ValueError("Unknown job")
-            if job["kind"] not in {"ingest","batch"}: raise ValueError("Only document intake and batch jobs can be resumed")
+            if job["kind"] not in {"ingest","batch","inbox","corpus"}: raise ValueError("Only document intake, inbox, corpus and batch jobs can be resumed")
             if job["status"] not in {"INTERRUPTED","PARTIAL","FAILED","CANCELLED"}: raise ValueError("Job is not resumable in its current state")
             if self.stopped: raise ValueError("Worker is stopped")
             if self.pending.full(): raise ValueError("Job queue is draining cancelled work; retry shortly")
@@ -177,6 +190,20 @@ class Jobs:
         if kind=="demo": return demo(self.path.parent/"runs",self.gpu,progress,cancelled)
         if kind=="evaluate": return evaluate(self.path.parent/"evaluations",self.gpu,progress,cancelled)
         if kind=="scenario": return run_scenarios(self.path.parent/"scenarios",self.gpu,payload,progress,cancelled)
+        if kind=='corpus':
+            result=None
+            while True:
+                if cancelled():
+                    if result is not None: return result
+                    raise InterruptedError('Cancelled')
+                # Close the SQLite owner between documents so other local
+                # operations can inspect receipts or place a namespace hold.
+                with self.lab_lock:
+                    lab=Lab(self.path,self.gpu)
+                    try: result=corpus_apply(lab,progress=progress,cancel=cancelled,document_budget=1,**payload)
+                    finally: lab.close()
+                if result['complete'] or not result['processed_this_call']: return result
+                progress(result['processed'],total,'Document committed; continuing group')
         if kind=="manifest-check":
             manifest,weight_digest=verify_manifest(self.gpu.manifest)
             return {"verified":True,"model":manifest["model_id"],"weight_digest":weight_digest,"pinned_weight_files":len(manifest["files"]),"pinned_runtime_files":len(manifest["runtime_files"])}
@@ -194,6 +221,7 @@ class Jobs:
                     return {**r,"review":review}
                 if kind=="reinspect": return reinspect(lab,payload["mid"])
                 if kind=="ingest": return ingest(lab,progress=progress,cancel=cancelled,**payload)
+                if kind=='inbox': return inbox_apply(lab,progress=progress,cancel=cancelled,**payload)
             finally: lab.close()
         raise ValueError("Unknown job")
 
@@ -218,7 +246,7 @@ class Jobs:
                 result=self._execute(job_id,job["kind"],payload)
                 with self.lock:
                     cancelled=job["cancel_requested"]
-                    partial=job["kind"] in {"batch","ingest","evaluate","scenario"} and not result["complete"]
+                    partial=job["kind"] in {"batch","ingest","inbox","corpus","evaluate","scenario"} and not result["complete"]
                     status="CANCELLED" if cancelled else "PARTIAL" if partial else "DONE"
                     done=job["done"] if partial or cancelled else job["total"]
                     job.update(status=status,done=done,ended=time.time(),message="Finished" if status=="DONE" else "Stopped at safe boundary",result=result)

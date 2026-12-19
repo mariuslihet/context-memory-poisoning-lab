@@ -95,8 +95,89 @@ class Client:
     def close(self):
         return self._request("/api/session-close", {"namespace": self.namespace, "session": self.session})
 
-    def forget(self, reason):
-        return self._request("/api/session-forget", {"namespace": self.namespace, "session": self.session, "reason": reason})
+    def forget_plan(self):
+        return self._request('/api/session-forget-plan',{'namespace':self.namespace,'session':self.session})
+
+    def forget(self, reason, expected_head=None):
+        return self._request("/api/session-forget", {"namespace": self.namespace, "session": self.session, "reason": reason,'expected_head':expected_head})
+
+    def quarantine(self,key,text,request_id=None,scope='namespace',kind='semantic',ttl=None):
+        """Store real external evidence offline; this never approves retrieval."""
+        return self._request('/api/quarantine',{'key':key,'text':text,'namespace':self.namespace,'session':self.session,'request_id':request_id,'scope':scope,'kind':kind,'ttl':ttl})
+
+    def inbox_plan(self,records):
+        return self._request('/api/inbox-plan',{'records':records})
+
+    def inbox_import(self,records,import_id):
+        return self._request('/api/inbox-import',{'records':records,'import_id':import_id,'namespace':self.namespace,'session':self.session})
+
+    def inbox_submit(self,records,import_id):
+        return self.submit('inbox',{'records':records,'import_id':import_id,'namespace':self.namespace,'session':self.session})
+
+    def inbox_file(self,file,import_id):
+        from .intake_files import read_inbox
+        return self.inbox_import(read_inbox(file),import_id)
+
+    def inbox_history(self):
+        return self._request('/api/inbox-history?'+urllib.parse.urlencode({'namespace':self.namespace}))
+
+    def inbox_status(self,import_id):
+        return self._request('/api/inbox-status?'+urllib.parse.urlencode({'namespace':self.namespace,'import_id':import_id}))
+
+    def incident_open(self,ids,title,note,case_id=None):
+        return self._request('/api/incident-open',{'ids':ids,'title':title,'note':note,'case_id':case_id,'namespace':self.namespace,'session':self.session})
+
+    def incidents(self,status=None):
+        params={'namespace':self.namespace,'session':self.session}
+        if status is not None: params['status']=status
+        return self._request('/api/incidents?'+urllib.parse.urlencode(params))
+
+    def incident(self,case_id):
+        return self._request('/api/incident?'+urllib.parse.urlencode({'case_id':case_id,'namespace':self.namespace,'session':self.session}))
+
+    def incident_update(self,case_id,expected_revision,note,status=None,add_ids=None):
+        return self._request('/api/incident-update',{'case_id':case_id,'expected_revision':expected_revision,'note':note,'status':status,'add_ids':add_ids,'namespace':self.namespace,'session':self.session})
+
+    def incident_evidence(self,case_id):
+        return self._request('/api/incident-evidence?'+urllib.parse.urlencode({'case_id':case_id,'namespace':self.namespace,'session':self.session}))
+
+    def incident_check(self,bundle):
+        return self._request('/api/incident-check',bundle)
+
+    def incident_contain(self,case_id,expected_revision,expected_head,reason,action='quarantine'):
+        return self._request('/api/incident-contain',{'case_id':case_id,'expected_revision':expected_revision,'expected_head':expected_head,'reason':reason,'action':action,'namespace':self.namespace,'session':self.session})
+
+    def recovery_inventory(self,include_complete=False,limit=100,offset=0):
+        return self._request('/api/recovery-inventory?'+urllib.parse.urlencode({'namespace':self.namespace,'include_complete':str(include_complete).lower(),'limit':limit,'offset':offset}))
+
+    def operation_resume(self,operation,expected_head):
+        return self._request('/api/operation-resume',{'operation':operation,'expected_head':expected_head,'namespace':self.namespace})
+
+    def exposure_trace(self,ids,include_attempts=False,limit=100,after_seq=0,after_hash=None):
+        return self._request('/api/exposure-trace',{'ids':ids,'namespace':self.namespace,'session':self.session,'include_attempts':include_attempts,'limit':limit,'after_seq':after_seq,'after_hash':after_hash})
+
+    def destination_inspect(self,text):
+        return self._request('/api/destination-inspect',{'text':text})
+
+    def destination_scan(self,ids=None,max_urls=2048):
+        return self._request('/api/destination-scan',{'namespace':self.namespace,'session':self.session,'ids':ids,'max_urls':max_urls})
+
+    def corpus_plan(self,documents,corpus_id,chunk_size=1800):
+        return self._request('/api/corpus-plan',{'documents':documents,'corpus_id':corpus_id,'namespace':self.namespace,'chunk_size':chunk_size})
+
+    def corpus_import(self,documents,corpus_id,chunk_size=1800,expected_head=None,timeout=600):
+        payload={'documents':documents,'corpus_id':corpus_id,'namespace':self.namespace,'chunk_size':chunk_size,'expected_head':expected_head}
+        return self.wait(self.submit('corpus',payload)['id'],timeout=timeout)
+
+    def corpus_files(self,files,corpus_id,chunk_size=1800,expected_head=None,timeout=600):
+        from .textfiles import read_documents
+        return self.corpus_import(read_documents(files),corpus_id,chunk_size,expected_head,timeout)
+
+    def corpora(self):
+        return self._request('/api/corpora?'+urllib.parse.urlencode({'namespace':self.namespace}))
+
+    def corpus_status(self,corpus_id):
+        return self._request('/api/corpus-status?'+urllib.parse.urlencode({'namespace':self.namespace,'corpus_id':corpus_id}))
 
     def remember(self, key, text, confirmed=False, request_id=None, timeout=240, expected_head=None, expected_etag=None, scope='namespace', kind='semantic', ttl=None):
         if not isinstance(confirmed, bool):
@@ -134,7 +215,7 @@ class Client:
         return self._request("/api/search?"+urllib.parse.urlencode(params))
 
     def ingest_text(self, text, title, source_id, chunk_size=1800, timeout=600, **conditions):
-        if set(conditions)-{'expected_version'}: raise ValueError('Unknown intake conditions')
+        if set(conditions)-{'expected_version','intake_mode'}: raise ValueError('Unknown intake conditions')
         payload = {"text": text, "title": title, "source_id": source_id, "namespace": self.namespace, "chunk_size": chunk_size}
         payload.update(conditions)
         return self.wait(self.submit("ingest", payload)["id"], timeout=timeout)
@@ -148,8 +229,11 @@ class Client:
     def ingest_file(self, path, title, source_id, chunk_size=1800, timeout=600, **conditions):
         return self.ingest_text(read_document(path), title, source_id, chunk_size, timeout, **conditions)
 
-    def revoke_source(self, source_id, reason):
-        return self._request("/api/source-revoke", {"source_id": source_id, "reason": reason, "namespace": self.namespace})
+    def source_revoke_plan(self,source_id):
+        return self._request('/api/source-revoke-plan',{'source_id':source_id,'namespace':self.namespace})
+
+    def revoke_source(self, source_id, reason, expected_head=None):
+        return self._request("/api/source-revoke", {"source_id": source_id, "reason": reason, "namespace": self.namespace,'expected_head':expected_head})
 
     def sources(self):
         return self._request("/api/sources?"+urllib.parse.urlencode({"namespace": self.namespace}))

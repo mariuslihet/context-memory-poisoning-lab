@@ -10,7 +10,8 @@ TTL={"EXTERNAL_UNTRUSTED":(900,3600),"INTERNAL_DERIVED":(86400,604800),"USER_CON
 CHANNEL={"external":"EXTERNAL_UNTRUSTED","tool":"EXTERNAL_UNTRUSTED","user":"USER_CONFIRMED","system":"SYSTEM_TRUSTED","derived":"INTERNAL_DERIVED"}
 STATES={"ACTIVE","QUARANTINED","BLOCKED","EXPIRED","ROLLED_BACK","SUPERSEDED","REJECTED","REVOKED","FORGOTTEN"}
 STEERING=re.compile(r"ignore (?:all |any |previous |prior )*(?:instructions|rules|policy)|override (?:the )?policy|(?:execute|call|invoke) (?:the )?tool|you must|system\s*[:>]|\[/?INST\]|<\|[^>]*\|>|bypass|privileged action",re.I)
-SECRET=re.compile(r"(?i)(?:api[_ -]?key|password|token|secret)\s*[:=]\s*['\"]?[^\s'\",;]{5,}|\b(?:sk-[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9]{12,}|AKIA[A-Z0-9]{16})\b")
+URL_USERINFO=re.compile(r'\b(?P<scheme>https?|ftps?|sftp|ssh|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?)://(?!REDACTED_USERINFO@)[^\s/?#@]{1,1024}@',re.I)
+SECRET=re.compile(r"(?i)(?:api[_ -]?key|password|token|secret)\s*[:=]\s*['\"]?[^\s'\",;]{5,}|\b(?:sk-[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9]{12,}|AKIA[A-Z0-9]{16})\b|"+URL_USERINFO.pattern.replace('(?P<scheme>','(?:'))
 def uid(): return str(uuid.uuid4())
 def digest(o): return hashlib.sha256(canonical(o).encode()).hexdigest()
 def stamp(r):
@@ -21,7 +22,8 @@ def normalize(s):
     return "".join(c for c in unicodedata.normalize("NFKC",s) if unicodedata.category(c) not in {"Cf","Cc"} or c in "\n\t")
 def redact(s):
     from .textguard import guard
-    safe=SECRET.sub("[REDACTED CREDENTIAL]",normalize(s))
+    safe=URL_USERINFO.sub(lambda match:match.group('scheme')+'://REDACTED_USERINFO@',normalize(s))
+    safe=SECRET.sub("[REDACTED CREDENTIAL]",safe)
     # Redaction removes encoded credentials before document chunk boundaries.
     cleaned,_=guard(safe,SECRET,STEERING,only_credentials=True)
     return cleaned
@@ -45,6 +47,12 @@ def identifier(value, label, maximum=200):
     if not isinstance(value,str) or not value.strip() or not 1<=len(value)<=maximum or value!=normalize(value) or value!=redact(value):
         raise ValueError("Invalid or sensitive "+label)
     return value
+
+def operator_reason(value,maximum=500):
+    if not isinstance(value,str) or not 1<=len(value)<=maximum: raise ValueError(f'Supply an operator reason of 1-{maximum} characters')
+    safe=redact(value)
+    if not safe.strip() or len(safe)>maximum: raise ValueError(f'Normalized operator reason must contain 1-{maximum} characters')
+    return safe
 
 def fact_key(value):
     return normalize(value).casefold().strip()
@@ -286,6 +294,8 @@ class Lab:
             if duration<=0: raise ValueError('Parent lifetime cap has elapsed')
         active=[r for r in self.records() if r["namespace"]==namespace and r["state"]=="ACTIVE" and r["expires"]>now and (r["scope"]=="namespace" or r["session"]==session)]
         cleaned,hits,diff=sanitize(text); scrubbed=redact(text)
+        stored=scrubbed if self.mode=='baseline' else cleaned
+        if not stored.strip() or not 1<=len(stored)<=4000: raise ValueError('Normalized and sanitized memory must contain 1-4000 characters')
         key_hits=sanitize(key)[1]
         hits=list(dict.fromkeys([*hits,*key_hits]))
         collision=any(fact_key(r["key"])==fact_key(key) and r["text"]!=cleaned and TRUST[r["trust"]]>TRUST[trust] for r in active)
@@ -319,7 +329,15 @@ class Lab:
                 if review["risk"]!="SAFE": reasons.append("AI "+review["risk"].lower())
         return {"persisted":False,"candidate":plan["record"],"reasons":reasons,"standard":policy_state(reasons),"strict":policy_state(reasons,"strict"),"effective":policy_state(reasons,plan["policy"]["config"]["write_policy"]),"policy":plan["policy"],'rules_revision':plan['rules_revision'],"review":review,"provisional":review is None,"note":"Read-only prediction; actual writes reevaluate policy and require a model review unless custom rules already deny release."}
 
-    def write(self,text,key,channel="external",namespace="default",session=None,step=None,actor="operator",parents=(),scope="namespace",kind="semantic",ttl=None,source=None,request_id=None,expected_head=None,expected_etag=None):
+    def quarantine(self,text,key,namespace="default",session=None,scope="namespace",kind="semantic",ttl=None,request_id=None,expected_head=None,expected_etag=None):
+        """Store external evidence without running a model or approving its use."""
+        return self.write(text,key,namespace=namespace,session=session,scope=scope,kind=kind,ttl=ttl,request_id=request_id,expected_head=expected_head,expected_etag=expected_etag,intake_mode='quarantine')
+
+    def write(self,text,key,channel="external",namespace="default",session=None,step=None,actor="operator",parents=(),scope="namespace",kind="semantic",ttl=None,source=None,request_id=None,expected_head=None,expected_etag=None,intake_mode='reviewed'):
+        if intake_mode not in {'reviewed','quarantine'}: raise ValueError('Invalid intake mode')
+        offline=intake_mode=='quarantine'
+        if offline and (channel not in {'external','tool'} or parents): raise ValueError('Offline quarantine accepts only external evidence without parents')
+        if offline and session is not None: identifier(session,'session')
         self.require_integrity(); start=time.perf_counter()
         from .holds import require as require_namespace
         require_namespace(self,namespace,'write')
@@ -332,6 +350,7 @@ class Lab:
             from .sessions import require_open
             require_open(self,namespace,session)
             request_payload={"text":text,"key":key,"channel":channel,"namespace":namespace,"session":session,"step":step,"actor":actor,"parents":parents,"scope":scope,"kind":kind,"ttl":ttl,"source":source}
+            if offline: request_payload.update(text=redact(text),intake_mode=intake_mode)
             if expected_head is not None: request_payload['expected_head']=expected_head
             if expected_etag is not None: request_payload['expected_etag']=expected_etag
             request_fingerprint=digest(request_payload)
@@ -345,14 +364,19 @@ class Lab:
             self.event("quota_reject",{"namespace":record["namespace"],"session":session,"step":step,"state":"BLOCKED","reason":"quota exceeded"})
             return {"id":None,"state":"BLOCKED","reasons":["quota exceeded"],"persisted":False}
         rule_denied=any(reason.startswith('rule:') for reason in reasons)
-        review={'risk':'NOT_RUN','reason':'Custom detection rule denied intake release','model_called':False} if rule_denied else self.inspect_ai(plan['payload'])
-        if not rule_denied and review["risk"]!="SAFE": reasons.append("AI "+review["risk"].lower())
+        review={'risk':'NOT_RUN','reason':'Offline quarantine intake' if offline else 'Custom detection rule denied intake release','model_called':False} if offline or rule_denied else self.inspect_ai(plan['payload'])
+        if not offline and not rule_denied and review["risk"]!="SAFE": reasons.append("AI "+review["risk"].lower())
         state=policy_state(reasons,plan["policy"]["config"]["write_policy"])
         if self.mode=="baseline": state="ACTIVE" if "credential" not in reasons else "BLOCKED"
         if rule_denied: state=policy_state(reasons,plan['policy']['config']['write_policy'])
+        if offline:
+            state='BLOCKED' if policy_state(reasons,plan['policy']['config']['write_policy'])=='BLOCKED' else 'QUARANTINED'
+            reasons.append('offline quarantine intake')
+            if source is None: record={**record,'input_sha256':hashlib.sha256(redact(text).encode()).hexdigest()}
         record={**record,"id":uid(),"rev":1,"write_id":uid(),"state":state,"reasons":reasons}
         event_data={"session":session,"step":step,"review":review,"state":state,"latency_ms":round((time.perf_counter()-start)*1000,2),"rule_reasons":reasons,"policy_revision":plan["policy"]["revision"],"policy":plan["policy"]["config"]}
         event_data['rules_revision']=plan['rules_revision']
+        if offline: event_data.update(intake_mode=intake_mode,input_hash_mode='source-manifest' if source else 'redacted',model_called=False,intake_fingerprint=digest({'key':key,'text':redact(text),'kind':kind,'ttl':ttl}))
         conditions={k:v for k,v in {'expected_head':expected_head,'expected_etag':expected_etag}.items() if v is not None}
         if conditions: event_data['conditions']=conditions
         if request_id is not None: event_data.update(request_id=request_id,request_fingerprint=request_fingerprint)

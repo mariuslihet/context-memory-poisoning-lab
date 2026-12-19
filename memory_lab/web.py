@@ -25,6 +25,13 @@ from .scans import scan as memory_scan, contain as scan_contain
 from .lifetimes import plan as lifetime_plan, apply as lifetime_apply, resume as lifetime_resume, history as lifetime_history
 from .capsules import create as capsule_create, verify as capsule_verify, check_local as capsule_check
 from .facts import state as fact_state
+from .inbox import plan as inbox_plan, apply as inbox_apply, history as inbox_history, status as inbox_status, loads as strict_json
+from .incidents import open_case as incident_open, get as incident_get, history as incident_history, update as incident_update, evidence as incident_evidence, contain as incident_contain, check_evidence as incident_check
+from .operations import inventory as recovery_inventory, resume as operation_resume
+from .exposures import trace as exposure_trace
+from .denials import source_plan as source_revoke_plan, session_plan as session_forget_plan
+from .destinations import inspect as destination_inspect, scan as destination_scan
+from .corpora import plan as corpus_plan, history as corpus_history, status as corpus_status
 
 def serve(path,gpu,port=8794):
     lock=threading.RLock(); token=secrets.token_urlsafe(32); assets=Path(__file__).parent
@@ -82,6 +89,14 @@ def serve(path,gpu,port=8794):
                         elif route.path=="/api/memory-scan": result=memory_scan(lab,param('namespace','default'),param('session'),param('include_inactive','false')=='true',q.get('id'),int(param('max_findings',1000)),int(param('max_ancestors',10000)))
                         elif route.path=="/api/lifetimes": result=lifetime_history(lab,param('namespace','default'))
                         elif route.path=='/api/fact-state': result=fact_state(lab,param('key'),param('namespace','default'),param('session'),param('scope','namespace'))
+                        elif route.path=='/api/inbox-history': result=inbox_history(lab,param('namespace','default'))
+                        elif route.path=='/api/inbox-status': result=inbox_status(lab,param('import_id'),param('namespace','default'))
+                        elif route.path=='/api/incidents': result=incident_history(lab,param('namespace','default'),param('session'),param('status'))
+                        elif route.path=='/api/incident': result=incident_get(lab,param('case_id'),param('namespace','default'),param('session'))
+                        elif route.path=='/api/incident-evidence': result=incident_evidence(lab,param('case_id'),param('namespace','default'),param('session'))
+                        elif route.path=='/api/recovery-inventory': result=recovery_inventory(lab,param('namespace','default'),param('include_complete','false')=='true',int(param('limit',100)),int(param('offset',0)))
+                        elif route.path=='/api/corpora': result=corpus_history(lab,param('namespace','default'))
+                        elif route.path=='/api/corpus-status': result=corpus_status(lab,param('corpus_id'),param('namespace','default'))
                         elif route.path=="/api/conflicts": result=conflicts(lab,param("namespace","default"),param("session"))
                         elif route.path=="/api/containment": result=bulk_status(lab,param("namespace","default"))
                         elif route.path=="/api/read-set": result=readset(lab,param("namespace","default"),param("session"))
@@ -95,8 +110,8 @@ def serve(path,gpu,port=8794):
             if not self.allowed_host() or self.headers.get("X-Lab-Token")!=token: return self.send({"error":"Invalid origin or token"},403)
             try:
                 length=int(self.headers.get("Content-Length","0"))
-                if not 0<length<=(8*1024*1024 if self.path in {'/api/evidence-verify','/api/capsule-verify','/api/capsule-check'} else 256000 if self.path in {"/api/document-plan","/api/source-update-plan","/api/inspect-text","/api/jobs/submit","/api/jobs/resume"} else 65536): raise ValueError("Invalid request length")
-                data=json.loads(self.rfile.read(length))
+                if not 0<length<=(8*1024*1024 if self.path in {'/api/evidence-verify','/api/capsule-verify','/api/capsule-check','/api/incident-check','/api/corpus-plan','/api/jobs/submit','/api/jobs/resume'} else 512*1024 if self.path in {'/api/inbox-plan','/api/inbox-import'} else 256000 if self.path in {"/api/document-plan","/api/source-update-plan","/api/inspect-text",'/api/destination-inspect'} else 65536): raise ValueError("Invalid request length")
+                data=strict_json(self.rfile.read(length))
                 if not isinstance(data,dict): raise ValueError("JSON object required")
                 if self.path=="/api/jobs/submit": return self.send(jobs.submit(data.get("kind"),data.get("payload",{})),202)
                 if self.path=="/api/jobs/cancel": return self.send(jobs.cancel(data.get("id")))
@@ -121,6 +136,18 @@ def serve(path,gpu,port=8794):
                             if data.get("channel","external") not in {"external","user","tool","derived"}: raise ValueError("Invalid operator channel")
                             result=lab.write(**data)
                         elif self.path=="/api/retrieve": result=lab.retrieve(**data)
+                        elif self.path=='/api/quarantine': result=lab.quarantine(**data)
+                        elif self.path=='/api/inbox-plan': result=inbox_plan(**data)
+                        elif self.path=='/api/inbox-import': result=inbox_apply(lab,**data)
+                        elif self.path=='/api/incident-open': result=incident_open(lab,**data)
+                        elif self.path=='/api/incident-update': result=incident_update(lab,**data)
+                        elif self.path=='/api/incident-contain': result=incident_contain(lab,**data)
+                        elif self.path=='/api/incident-check': result=incident_check(lab,data)
+                        elif self.path=='/api/operation-resume': result=operation_resume(lab,**data)
+                        elif self.path=='/api/exposure-trace': result=exposure_trace(lab,**data)
+                        elif self.path=='/api/destination-inspect': result=destination_inspect(**data)
+                        elif self.path=='/api/destination-scan': result=destination_scan(lab,**data)
+                        elif self.path=='/api/corpus-plan': result=corpus_plan(lab,**data)
                         elif self.path=="/api/sink": result=lab.sink(**data)
                         elif self.path=="/api/promote": result=lab.promote(**data)
                         elif self.path=="/api/rollback": result=lab.rollback(**data)
@@ -141,6 +168,8 @@ def serve(path,gpu,port=8794):
                         elif self.path=="/api/document-plan": result=document_plan(**data)
                         elif self.path=="/api/source-update-plan": result=update_plan(lab,**data)
                         elif self.path=="/api/source-revoke": result=revoke(lab,**data)
+                        elif self.path=='/api/source-revoke-plan': result=source_revoke_plan(lab,**data)
+                        elif self.path=='/api/session-forget-plan': result=session_forget_plan(lab,**data)
                         elif self.path=="/api/session-open": result=open_session(lab,**data)
                         elif self.path=="/api/session-close": result=close_session(lab,**data)
                         elif self.path=="/api/session-forget": result=forget_session(lab,**data)

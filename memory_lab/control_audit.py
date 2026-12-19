@@ -78,4 +78,14 @@ def audit_events(events):
         except (ValueError,TypeError,KeyError,AttributeError,OverflowError) as error:
             errors.append('event '+str(event.get('seq'))+' '+str(kind)+': '+str(error))
         if isinstance(revision,dict) and isinstance(revision.get('id'),str): records[revision['id']]=revision
+    from .intake_audit import audit_events as audit_intake
+    errors.extend(audit_intake(events))
+    from .incidents import audit_events as audit_incidents
+    errors.extend(audit_incidents(events))
+    from .operations import audit_events as audit_operations
+    errors.extend(audit_operations(events))
+    from .denials import audit_events as audit_denials
+    errors.extend(audit_denials(events))
+    from .corpora import audit_events as audit_corpora
+    errors.extend(audit_corpora(events))
     return errors

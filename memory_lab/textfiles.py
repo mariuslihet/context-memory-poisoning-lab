@@ -13,3 +13,8 @@ def read_document(path):
     if len(raw)>192000:
         raise ValueError("Document grew beyond 192000 bytes while reading")
     return raw.decode("utf-8-sig", errors="strict")
+
+
+def read_documents(files):
+    if not isinstance(files,list) or not 1<=len(files)<=8: raise ValueError('Select 1-8 real document files')
+    return [{'name':Path(file).name,'title':Path(file).name,'text':read_document(file)} for file in files]

@@ -3,6 +3,11 @@
 These additions are implemented in the memory engine, CLI, HTTP service and
 Python client. They do not add dashboard pages.
 
+[Offline intake and investigations](offline-investigations.md) covers external
+quarantine, strict structured imports, grouped documents, incident cases and
+evidence, exposure tracing, guarded revocation/forgetting, recovery inventory
+and literal destination rules.
+
 [Operator safety and evidence workflows](operator-workflows.md) covers namespace
 holds, custom literal rules and previews, memory rescanning/containment, lifetime
 caps, selective provenance capsules and conditional fact updates.

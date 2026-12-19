@@ -11,6 +11,14 @@ conditional writes using fact tokens or ledger heads. Operator rules can deny
 intake before inference; those records explicitly say `NOT_RUN` rather than
 claiming a model verdict. See [operator workflows](docs/operator-workflows.md).
 
+Offline app capabilities also include explicit external quarantine intake,
+strict JSON/JSONL/CSV imports, grouped document intake with resumable receipts,
+revision-bound incident cases and evidence checks, historical exposure tracing,
+guarded source/session deny plans, interrupted-operation recovery and literal
+URL host rules. These run without loading a model. See
+[offline intake and investigations](docs/offline-investigations.md) for CLI,
+Python and HTTP workflows.
+
 ## Prerequisites
 
 - Windows x64 with PowerShell.

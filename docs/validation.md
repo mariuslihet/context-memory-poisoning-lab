@@ -1,5 +1,80 @@
 # Validation record
 
+## 2026-12-19: offline application capabilities
+
+- Final full regression suite: **235 passed, one opt-in GPU test skipped** in
+  55.81 seconds. Command: `python -m pytest -q tests --basetemp data/test-dec19-final-x`
+  using the selected Windows x64 Python 3.11 interpreter. No model was loaded or
+  run in this session. Missing-model paths retained actual `UNAVAILABLE`
+  receipts; explicit offline intake used `NOT_RUN`, never a fabricated verdict.
+- Explicit quarantine passed protected/baseline denial, taint, promotion,
+  idempotency, invalid-session and secret-redaction checks. Structured file
+  intake passed strict JSON/JSONL/CSV validation, normalized input manifests,
+  quota pauses, resume and recovery after a real process exited between a
+  committed memory and its import receipt.
+- Grouped document intake passed immutable manifest/source binding, changed
+  input refusal, rule denial before work, cancellation, restart, source receipt
+  reuse and caller-input snapshot tests. The worker releases its database owner
+  between documents; an actual concurrent reader observed committed progress.
+- Incident cases passed exact revision capture, current revision drift,
+  optimistic updates, private visibility, explicit reopen, added evidence,
+  selective containment and local historical evidence checks. Rollback includes
+  eligible blocked/quarantined findings and leaves unrelated comparison records
+  intact. Closing a case did not change memory eligibility.
+- Exposure traces passed actual historical release/descendant/sink tracing,
+  hash-bound pagination, private receipt exclusion and real context-budget
+  candidate accounting. Candidate-only attempts were not counted as releases.
+- Source/session impact plans passed stale-head denial and captured-revision
+  checks. Recovery completed actual interrupted source revocations and session
+  forgetting after subprocess exits, retained stronger forgotten states, and
+  remained idempotent. Existing containment and lifetime recovery still passed.
+- Literal destination inspection and exact/suffix host rules passed authority,
+  label-boundary, hostname/IP normalization, private scope, malformed/over-limit
+  URL and budget checks. Recognized plaintext and encoded URL credentials were
+  redacted. A real HTTP workflow used the actual README URL paragraph, deployed
+  a matching host rule, blocked subsequent intake, rejected a grouped import
+  before a group was created and rolled back the two actual findings.
+  After explicitly removing that rule, the original failed group job resumed
+  on attempt two from resupplied real input. Previously contained records stayed
+  rolled back; the new document remained quarantined.
+- Post-normalization text, rule and operator-reason bounds passed no-side-effect
+  rejection tests. Document manifests account for sanitization expansion before
+  chunks are persisted. New receipt audits reject missing intents, incomplete
+  completion claims, mismatched source/case references and invalid field types.
+- Actual CLI, PowerShell and loopback HTTP workflows passed. PowerShell imported
+  from paths containing spaces while started outside the project directory.
+  A client process launched with site packages disabled uploaded structured and
+  document files without importing `memory_lab.store` or `blake3`.
+  Actual README/architecture text round-tripped through UTF-8 BOM JSON, JSONL,
+  NDJSON and quoted CSV with identical normalized import manifests.
+- All four saved scenario reports and ten case ledgers reverified on private
+  copies. Ten real stored records completed offline intake and case evidence
+  checks. The cancelled saved scenario remains incomplete. All **28 original
+  files** checked, including the main database/JSONL and existing CUDA log,
+  retained their original hashes.
+- Eight actual project documents completed both direct and background grouped
+  intake: **45 inactive chunks** with verified portable evidence and zero GPU
+  reviews. During the background run, status reads observed intermediate
+  completion counts of two, four and six documents. The model remained
+  `not loaded`.
+- All 23 new command help entries and 16 local documentation links checked.
+  Python compilation and Git whitespace checks passed. No dashboard HTML,
+  JavaScript or stylesheet changed. Git HEAD remained `101b005`; no commit or
+  push was made.
+
+Local validation artifacts are excluded from Git:
+
+- `data/validation-dec19-real-8850d60d/`
+- `data/validation-dec19-corpus-f8d9f63b/`
+- `data/validation-dec19-worker-71d6e82f/`
+- `data/validation-dec19-host-api-757f33a5/`
+- `data/validation-dec19-formats-85c8621e/`
+
+See [Offline intake and investigations](offline-investigations.md) for the
+engine, CLI, Python and HTTP workflows.
+
+## Earlier validation
+
 - Python test suite: 10 passed, one opt-in GPU experiment skipped in the normal test command.
 - Real CUDA check: Qwen2.5-7B-Instruct-Q4_K_M; offloaded 29/29 layers to GPU; valid structured response.
 - Question: What color is the test notebook?

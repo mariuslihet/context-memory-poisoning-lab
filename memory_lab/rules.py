@@ -15,13 +15,18 @@ def validate(rules):
             raise ValueError('Rule requires id, field, operator, value and action')
         rid=identifier(rule['id'],'rule ID',64)
         if not re.fullmatch('[A-Za-z0-9_.-]+',rid) or rid in seen: raise ValueError('Rule IDs must be unique letters, digits, dot, underscore or hyphen')
-        if rule['field'] not in {'text','key','either'} or rule['operator'] not in {'contains','prefix','exact'} or rule['action'] not in {'block','quarantine'}:
+        if rule['field'] not in {'text','key','either'} or rule['operator'] not in {'contains','prefix','exact','url_host','url_host_suffix'} or rule['action'] not in {'block','quarantine'}:
             raise ValueError('Invalid rule field, operator or action')
         value=rule['value']
         if not isinstance(value,str) or not 1<=len(value)<=200 or not comparable(value) or redact(value)!=normalize(value): raise ValueError('Rule value must be 1-200 non-sensitive characters')
         channels=rule.get('channels',sorted(CHANNEL))
         if not isinstance(channels,list) or not channels or any(not isinstance(c,str) or c not in CHANNEL for c in channels) or len(set(channels))!=len(channels): raise ValueError('Invalid rule channels')
-        output.append({'id':rid,'field':rule['field'],'operator':rule['operator'],'value':comparable(value),'action':rule['action'],'channels':sorted(channels)})
+        if rule['operator'] in {'url_host','url_host_suffix'}:
+            from .destinations import host
+            value=host(value)
+        else: value=comparable(value)
+        if not 1<=len(value)<=200: raise ValueError('Normalized rule value must contain 1-200 characters')
+        output.append({'id':rid,'field':rule['field'],'operator':rule['operator'],'value':value,'action':rule['action'],'channels':sorted(channels)})
         seen.add(rid)
     return output
 
@@ -43,13 +48,20 @@ def configure(lab, rules, expected_revision, namespace='default', expected_head=
 
 
 def match(rules, text, key, channel):
-    values={'text':comparable(text),'key':comparable(key)}; hits=[]
+    values={'text':comparable(text),'key':comparable(key)}; hits=[]; hosts={}
     for rule in rules:
         if channel not in rule['channels']: continue
         fields=('text','key') if rule['field']=='either' else (rule['field'],)
         for field in fields:
             value=values[field]; target=rule['value']; operator=rule['operator']
-            if (target in value if operator=='contains' else value.startswith(target) if operator=='prefix' else value==target):
+            if operator in {'url_host','url_host_suffix'}:
+                from .destinations import extract
+                if field not in hosts: hosts[field]=extract(text if field=='text' else key,2048)
+                # Exceeding inspection coverage denies release conservatively;
+                # it must not turn an unseen destination into a clean result.
+                matched=not hosts[field]['complete'] or bool(hosts[field]['invalid_urls']) or any(item['host']==target or (operator=='url_host_suffix' and item['host'].endswith('.'+target)) for item in hosts[field]['destinations'])
+            else: matched=target in value if operator=='contains' else value.startswith(target) if operator=='prefix' else value==target
+            if matched:
                 hits.append({'id':rule['id'],'action':rule['action'],'field':field}); break
     return hits
 

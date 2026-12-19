@@ -1,7 +1,7 @@
 """Bounded operator maintenance with previews and optimistic ledger checks."""
 import re
 import time
-from .store import identifier, fact_key, normalize, redact, uid, TRUST
+from .store import identifier, fact_key, normalize, redact, uid, TRUST, operator_reason
 
 
 def conflicts(lab, namespace="default", session=None):
@@ -48,7 +48,7 @@ def bulk_plan(lab, ids, action, namespace="default"):
 
 
 def bulk_apply(lab, ids, action, reason, expected_head, namespace="default"):
-    if not isinstance(reason,str) or not 1<=len(reason)<=500: raise ValueError("Supply a maintenance reason of 1-500 characters")
+    reason=operator_reason(reason)
     plan=bulk_plan(lab,ids,action,namespace)
     if not isinstance(expected_head,str) or expected_head!=plan["head"]: raise ValueError("Ledger changed; preview the bulk action again")
     batch=uid()

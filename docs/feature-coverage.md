@@ -22,6 +22,29 @@ The lab implements the supplied 50-feature brief as a small research application
 | 41-45 | Local dashboard with live statistics, filtering, provenance, report viewer, session workbench, CLI and saved comparison report. |
 | 46-50 | Pytest suites for persistence, expiry, quarantine, taint, integrity edits, rollback, quota, snapshots, CLI and real local web server. Opt-in CUDA integration exercises the actual model and cross-session experiment. |
 
+## Offline application capabilities
+
+These additions are engine, CLI and API operations. They add no dashboard UI.
+See [Offline intake and investigations](offline-investigations.md) for usage.
+
+| Capability | Actual behavior and verification |
+|---|---|
+| External quarantine intake | Explicit `NOT_RUN` receipts, external trust/taint, no activation or ordinary promotion; protected and baseline tests. |
+| Strict JSON/JSONL/CSV import | Whole-file validation, normalized manifests, durable item receipts, idempotent write recovery and quota-aware resume. |
+| Grouped document intake | 1–8 real files, independent source versions, immutable group manifest, cancellation and restart-safe reuse. |
+| Incident cases | Exact visible revision capture, append-only notes, optimistic revisions, explicit disposition and guarded real containment. |
+| Incident evidence checks | Captured revisions/case events plus current lineage capsule, verified against its real local historical anchor. |
+| Historical exposure tracing | Recorded releases, budget-skipped candidates, descendants, affected sessions, revision drift and lab-local sink decisions. |
+| Guarded operational denials | Revision-bound source/session impact previews and optional head conditions before deny intents. |
+| Recovery inventory | Actual pending source revocation, forgetting, containment and lifetime operations; restrictive idempotent resume. |
+| Literal destination analysis | Local HTTP(S) host inventory and exact/suffix host rules integrated with existing policy gates; no URL fetching. |
+| Persistence bounds | Post-normalization text, rule and reason limits; sanitization-aware document chunk sizes; URL credential redaction. |
+| Receipt semantics | Import/group completion, incident references and cascade targets checked alongside event/record hashes. |
+
+Tests exercise actual subprocess termination, SQLite and JSONL files, loopback
+HTTP, CLI launchers, durable jobs and real repository text. They do not fabricate
+successful GPU reviews. Opt-in GPU tests continue to use the real pinned model.
+
 ## Important limitations
 
 - Semantic collision detection is exact-key plus advisory model classification, not a fully general semantic index.

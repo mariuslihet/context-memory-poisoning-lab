@@ -1,6 +1,6 @@
 """Persistent session boundaries and reversible forgetting with lineage denial."""
 import time
-from .store import identifier, uid, redact
+from .store import identifier, uid, redact, operator_reason
 
 
 def states(lab):
@@ -79,13 +79,15 @@ def close_session(lab, session, namespace="default"):
     return states(lab)[(namespace, session)]
 
 
-def forget_session(lab, session, reason, namespace="default"):
+def forget_session(lab, session, reason, namespace="default", expected_head=None):
     lab.require_integrity(); identifier(namespace, "namespace"); identifier(session, "session")
-    if not isinstance(reason, str) or not 1 <= len(reason) <= 500:
-        raise ValueError("Supply a forgetting reason of 1-500 characters")
+    reason=operator_reason(reason)
     existing = next((s for s in list_sessions(lab, namespace) if s["session"] == session), None)
     if existing is None:
         raise ValueError("Unknown session")
+    from .denials import session_plan
+    preview=session_plan(lab,session,namespace)
+    if expected_head is not None and expected_head!=preview['head']: raise ValueError('Ledger changed; refresh the session forgetting plan')
     records = lab.records()
     affected = {r["id"] for r in records if r["namespace"] == namespace and r["session"] == session}
     while True:
@@ -94,7 +96,7 @@ def forget_session(lab, session, reason, namespace="default"):
             break
         affected |= children
     if existing["status"] != "FORGOTTEN":
-        lab.event("session_forget", {"namespace": namespace, "session": session, "reason": redact(reason), "affected": sorted(affected)})
+        lab.event("session_forget", {"namespace": namespace, "session": session, "reason": redact(reason), "affected": sorted(affected),'plan_version':1,'targets':preview['targets']})
     for r in records:
         if r["id"] in affected and r["state"] != "FORGOTTEN":
             lab.revise(r, "FORGOTTEN", "session_invalidate", {"namespace": namespace, "session": session})

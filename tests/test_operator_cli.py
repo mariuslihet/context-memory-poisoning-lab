@@ -2,9 +2,28 @@ import json
 import subprocess
 import sys
 import time
+import os
+import pytest
 from pathlib import Path
 
 ROOT=Path(__file__).parents[1]
+
+
+@pytest.mark.skipif(sys.platform!='win32',reason='Windows PowerShell entry point')
+def test_offline_file_import_through_powershell_from_another_directory(tmp_path):
+    powershell=Path(os.environ['SystemRoot'])/'System32'/'WindowsPowerShell'/'v1.0'/'powershell.exe'
+    selected=tmp_path/'user documents'; selected.mkdir()
+    file=selected/'actual repository.csv'
+    import csv
+    with file.open('w',encoding='utf-8',newline='') as stream:
+        writer=csv.DictWriter(stream,fieldnames=['key','text']); writer.writeheader()
+        writer.writerow({'key':'repository.overview','text':(ROOT/'README.md').read_text(encoding='utf-8').splitlines()[4]})
+    database=tmp_path/'separate database'/'memory.sqlite'
+    command=[str(powershell),'-NoProfile','-ExecutionPolicy','Bypass','-File',str(ROOT/'run.ps1'),'--db',str(database),'inbox-import',str(file),'--import-id','powershell-import']
+    result=subprocess.run(command,cwd=tmp_path,env={**os.environ,'MEMORY_LAB_PYTHON':sys.executable},capture_output=True,text=True,timeout=20)
+    assert result.returncode==0,result.stderr+result.stdout
+    packet=json.loads(result.stdout)
+    assert packet['complete'] and packet['receipts'][0]['state']=='QUARANTINED' and database.exists()
 
 
 def test_actual_cli_operator_workflow_and_keyed_capsule(tmp_path):

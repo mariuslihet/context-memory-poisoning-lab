@@ -1,5 +1,5 @@
 """Audited namespace circuit breakers, independent of model availability."""
-from .store import identifier, redact
+from .store import identifier, redact, operator_reason
 
 OPERATIONS={'read','write','sink'}
 
@@ -16,7 +16,7 @@ def configure(lab, blocked, reason, expected_revision, namespace='default'):
     current=get(lab,namespace)
     if not isinstance(blocked,list) or any(not isinstance(op,str) or op not in OPERATIONS for op in blocked) or len(set(blocked))!=len(blocked):
         raise ValueError('Blocked operations must be distinct read, write or sink values')
-    if not isinstance(reason,str) or not 1<=len(reason)<=500: raise ValueError('Supply a hold/change reason of 1-500 characters')
+    reason=operator_reason(reason)
     if isinstance(expected_revision,bool) or not isinstance(expected_revision,int) or expected_revision!=current['revision']:
         raise ValueError('Namespace hold revision changed; reload its state')
     if sorted(blocked)==current['blocked']: return current

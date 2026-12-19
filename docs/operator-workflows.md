@@ -1,5 +1,9 @@
 # Operator safety and evidence workflows
 
+For model-free quarantine, structured imports, grouped documents, incident
+cases, historical exposure tracing, guarded revocation/forgetting and URL host
+rules, see [Offline intake and investigations](offline-investigations.md).
+
 These are engine, CLI and Python/HTTP capabilities. They use actual stored
 records and literal rules. They require no model. Ordinary protected intake and
 answer generation still require genuine CUDA reviews unless an operator rule

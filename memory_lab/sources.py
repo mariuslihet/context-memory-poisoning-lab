@@ -2,7 +2,7 @@
 import hashlib
 import difflib
 import re
-from .store import identifier, redact, normalize
+from .store import identifier, redact, normalize, sanitize, operator_reason
 from .textfiles import read_document
 
 MAX_DOCUMENT = 48000
@@ -30,6 +30,12 @@ def document_plan(text, title, source_id, namespace="default", chunk_size=1800):
             if split > position:
                 end = split + 1
         content = safe[position:end]
+        # Neutralizing short directives can expand stored text. Keep every
+        # chunk within the persisted record limit before recording a manifest.
+        cleaned_length=len(sanitize(content)[0])
+        while cleaned_length>4000:
+            end=position+max(1,min(end-position-1,int((end-position)*3800/cleaned_length)))
+            content=safe[position:end]; cleaned_length=len(sanitize(content)[0])
         if content.strip():
             chunks.append({"index": len(chunks)+1, "start": position, "end": end, "text": content})
         position = end
@@ -82,8 +88,9 @@ def source_eligible(record, registry):
     return bool(source and not source["revoked"] and source["active_version"] == ref["version"])
 
 
-def ingest(lab, text, title, source_id, namespace="default", chunk_size=1800, progress=None, cancel=None, expected_version=_UNSET):
+def ingest(lab, text, title, source_id, namespace="default", chunk_size=1800, progress=None, cancel=None, expected_version=_UNSET, intake_mode='reviewed'):
     lab.require_integrity()
+    if intake_mode not in {'reviewed','quarantine'}: raise ValueError('Invalid intake mode')
     from .holds import require as require_namespace
     require_namespace(lab,namespace,'write')
     plan = document_plan(text, title, source_id, namespace, chunk_size)
@@ -97,8 +104,8 @@ def ingest(lab, text, title, source_id, namespace="default", chunk_size=1800, pr
     if source and source["revoked"]:
         raise ValueError("Source is revoked; use a new source ID for an independent intake")
     version = source["versions"].get(plan["version"]) if source else None
-    if version and (version["chunk_size"] != chunk_size or version["title"] != title):
-        raise ValueError("Resume must use the original title and chunk size")
+    if version and (version["chunk_size"] != chunk_size or version["title"] != title or version.get('intake_mode','reviewed')!=intake_mode):
+        raise ValueError("Resume must use the original title, chunk size and intake mode")
     if version and version["state"] == "COMPLETE":
         return {"source_id": source_id, "version": plan["version"], "complete": True, "reused": True, "receipts": version["receipts"], "processed": len(version["receipts"]), "total": len(plan["chunks"])}
     from .rules import get as namespace_rules, match as match_rules
@@ -109,7 +116,7 @@ def ingest(lab, text, title, source_id, namespace="default", chunk_size=1800, pr
         return {'source_id':source_id,'version':plan['version'],'complete':False,'denied':True,'processed':0,'total':len(plan['chunks']),'receipts':[],
                 'matches':document_hits,'model_called':False,'note':'Complete document matched an operator rule; intake stopped before chunk writes or inference.'}
     if not version:
-        lab.event("source_begin", {k: plan[k] for k in ("source_id", "title", "namespace", "version", "chunk_size", "characters", "redacted", "chunk_manifest")} | {"chunks": len(plan["chunks"])})
+        lab.event("source_begin", {k: plan[k] for k in ("source_id", "title", "namespace", "version", "chunk_size", "characters", "redacted", "chunk_manifest")} | {"chunks": len(plan["chunks"]),'intake_mode':intake_mode})
     receipts = list(version["receipts"]) if version else []
     completed = {r["index"] for r in receipts}
     # Recover a committed write if a crash happened before its receipt event.
@@ -128,7 +135,7 @@ def ingest(lab, text, title, source_id, namespace="default", chunk_size=1800, pr
             progress(len(receipts), len(plan["chunks"]), "Reviewing document chunk " + str(chunk["index"]))
         ref = {"id": source_id, "version": plan["version"], "chunk": chunk["index"], "start": chunk["start"], "end": chunk["end"]}
         r = lab.write(chunk["text"], title + " #" + str(chunk["index"]), channel="external", namespace=namespace,
-                      session="source-" + hashlib.sha256((namespace+"\0"+source_id+"\0"+plan["version"]).encode()).hexdigest()[:20], step=source_id + "-" + str(chunk["index"]), source=ref)
+                      session="source-" + hashlib.sha256((namespace+"\0"+source_id+"\0"+plan["version"]).encode()).hexdigest()[:20], step=source_id + "-" + str(chunk["index"]), source=ref,intake_mode=intake_mode)
         receipt = {"source_id": source_id, "namespace": namespace, "version": plan["version"], "index": chunk["index"], "id": r.get("id"), "state": r["state"], "reasons": r["reasons"]}
         if r.get("id"):
             lab.event("source_chunk", receipt); receipts.append(receipt)
@@ -143,13 +150,15 @@ def ingest(lab, text, title, source_id, namespace="default", chunk_size=1800, pr
             "processed": len(receipts), "total": len(plan["chunks"]), "paused": stopped, "receipts": receipts}
 
 
-def revoke(lab, source_id, reason, namespace="default"):
+def revoke(lab, source_id, reason, namespace="default", expected_head=None):
     lab.require_integrity(); identifier(source_id, "source ID"); identifier(namespace, "namespace")
-    if not isinstance(reason, str) or not 1 <= len(reason) <= 500:
-        raise ValueError("Supply a revocation reason of 1-500 characters")
+    reason=operator_reason(reason)
     source = next((s for s in sources(lab, namespace) if s["source_id"] == source_id), None)
     if source is None:
         raise ValueError("Unknown source")
+    from .denials import source_plan
+    preview=source_plan(lab,source_id,namespace)
+    if expected_head is not None and expected_head!=preview['head']: raise ValueError('Ledger changed; refresh the source revocation plan')
     records = lab.records()
     roots = {r["id"] for r in records if r["namespace"] == namespace and r.get("source", {}).get("id") == source_id}
     affected = set(roots)
@@ -160,9 +169,9 @@ def revoke(lab, source_id, reason, namespace="default"):
         affected |= children
     if not source["revoked"]:
         # Durable deny precedes cascading revisions. A crash cannot reopen eligibility.
-        lab.event("source_revoke", {"source_id": source_id, "namespace": namespace, "reason": redact(reason), "affected": sorted(affected)})
+        lab.event("source_revoke", {"source_id": source_id, "namespace": namespace, "reason": redact(reason), "affected": sorted(affected),'plan_version':1,'targets':preview['targets']})
     for r in records:
-        if r["id"] in affected and r["state"] != "REVOKED":
+        if r["id"] in affected and r["state"] not in {"REVOKED","FORGOTTEN"}:
             lab.revise(r, "REVOKED", "source_invalidate", {"source_id": source_id, "namespace": namespace})
     return {"source_id": source_id, "namespace": namespace, "revoked": True, "affected": sorted(affected)}
 
