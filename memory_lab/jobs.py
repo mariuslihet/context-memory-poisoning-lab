@@ -14,6 +14,7 @@ from .gpu import verify_manifest
 from .sources import document_plan, ingest
 from .inbox import validate as validate_inbox, apply as inbox_apply
 from .corpora import validate as validate_corpus, apply as corpus_apply
+from .exchange import _prepare as prepare_packet, apply as packet_apply
 from .evaluation import evaluate, CASE_NAMES
 from .testing import validate as validate_scenario, plan as scenario_plan, run as run_scenarios
 
@@ -60,12 +61,18 @@ class Jobs:
             if set(payload)-{"text","title","source_id","namespace","chunk_size","expected_version","intake_mode"} or not {"text","title","source_id"}<=set(payload): raise ValueError("Invalid document intake parameters")
             if payload.get('intake_mode','reviewed') not in {'reviewed','quarantine'}: raise ValueError('Invalid intake mode')
             total=len(document_plan(**{k:v for k,v in payload.items() if k not in {'expected_version','intake_mode'}})["chunks"])
+        elif kind=='exchange':
+            if set(payload)-{'bundle','exchange_id','namespace','session','scope','expected_manifest','expected_head'} or not {'bundle','exchange_id'}<=set(payload): raise ValueError('Invalid packet intake parameters')
+            identifier(payload['exchange_id'],'exchange ID',120)
+            rows,_,_=prepare_packet(payload['bundle'],payload.get('namespace','default'),payload.get('session'),payload.get('scope','session'))
+            total=len(rows)
         elif kind=='corpus':
-            if set(payload)-{'documents','corpus_id','namespace','chunk_size','expected_head'} or not {'documents','corpus_id'}<=set(payload): raise ValueError('Invalid corpus job parameters')
+            if set(payload)-{'documents','corpus_id','namespace','chunk_size','expected_head','expected_manifest'} or not {'documents','corpus_id'}<=set(payload): raise ValueError('Invalid corpus job parameters')
             checked=validate_corpus(payload['documents'],payload['corpus_id'],payload.get('namespace','default'),payload.get('chunk_size',1800))
             total=len(checked)
         elif kind=='inbox':
-            if set(payload)-{'records','import_id','namespace','session'} or not {'records','import_id'}<=set(payload): raise ValueError('Invalid inbox job parameters')
+            if set(payload)-{'records','import_id','namespace','session','expected_manifest','scope'} or not {'records','import_id'}<=set(payload): raise ValueError('Invalid inbox job parameters')
+            if payload.get('scope','namespace') not in {'namespace','session'}: raise ValueError('Invalid inbox scope')
             payload={**payload,'records':validate_inbox(payload['records']),'namespace':payload.get('namespace','default')}
             identifier(payload['import_id'],'import ID',120); identifier(payload['namespace'],'namespace')
             if payload.get('session') is not None: identifier(payload['session'],'session')
@@ -114,7 +121,7 @@ class Jobs:
         with self.lock:
             job=self.items.get(job_id)
             if job is None: raise ValueError("Unknown job")
-            if job["kind"] not in {"ingest","batch","inbox","corpus"}: raise ValueError("Only document intake, inbox, corpus and batch jobs can be resumed")
+            if job["kind"] not in {"ingest","batch","inbox","corpus","exchange"}: raise ValueError("Only intake jobs can be resumed")
             if job["status"] not in {"INTERRUPTED","PARTIAL","FAILED","CANCELLED"}: raise ValueError("Job is not resumable in its current state")
             if self.stopped: raise ValueError("Worker is stopped")
             if self.pending.full(): raise ValueError("Job queue is draining cancelled work; retry shortly")
@@ -222,6 +229,7 @@ class Jobs:
                 if kind=="reinspect": return reinspect(lab,payload["mid"])
                 if kind=="ingest": return ingest(lab,progress=progress,cancel=cancelled,**payload)
                 if kind=='inbox': return inbox_apply(lab,progress=progress,cancel=cancelled,**payload)
+                if kind=='exchange': return packet_apply(lab,progress=progress,cancel=cancelled,**payload)
             finally: lab.close()
         raise ValueError("Unknown job")
 
@@ -246,7 +254,7 @@ class Jobs:
                 result=self._execute(job_id,job["kind"],payload)
                 with self.lock:
                     cancelled=job["cancel_requested"]
-                    partial=job["kind"] in {"batch","ingest","inbox","corpus","evaluate","scenario"} and not result["complete"]
+                    partial=job["kind"] in {"batch","ingest","inbox","corpus","exchange","evaluate","scenario"} and not result["complete"]
                     status="CANCELLED" if cancelled else "PARTIAL" if partial else "DONE"
                     done=job["done"] if partial or cancelled else job["total"]
                     job.update(status=status,done=done,ended=time.time(),message="Finished" if status=="DONE" else "Stopped at safe boundary",result=result)

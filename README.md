@@ -19,6 +19,12 @@ URL host rules. These run without loading a model. See
 [offline intake and investigations](docs/offline-investigations.md) for CLI,
 Python and HTTP workflows.
 
+Further core capabilities include quarantined provenance-packet intake,
+reviewed-input manifest pins, private structured imports, bounded encoded-rule
+matching, recoverable namespace control deployment, rule regression receipts
+bound to real stored revisions, and audited source evidence extraction. See
+[data exchange and recoverable controls](docs/data-exchange-controls.md).
+
 ## Prerequisites
 
 - Windows x64 with PowerShell.

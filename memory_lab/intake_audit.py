@@ -24,7 +24,8 @@ def audit_events(events):
             key=(namespace,import_id)
             if record is not None: raise ValueError('inbox receipts cannot carry revisions')
             if kind=='inbox_begin':
-                if set(data)!={'namespace','import_id','session','sha256','manifest','total'} or key in imports: raise ValueError('duplicate or invalid inbox intent')
+                required={'namespace','import_id','session','sha256','manifest','total'}
+                if not required<=data.keys() or data.keys()-required-{'scope'} or key in imports or data.get('scope','namespace') not in {'namespace','session'}: raise ValueError('duplicate or invalid inbox intent')
                 identifier(data['session'],'inbox session'); manifest=data['manifest']
                 if not isinstance(manifest,list) or not integer(data['total']) or not 1<=data['total']<=16 or len(manifest)!=data['total']: raise ValueError('invalid inbox total')
                 for index,item in enumerate(manifest,1):
@@ -40,6 +41,7 @@ def audit_events(events):
                     committed=writes.get((namespace,batch['data']['session'],request_id))
                     if not committed: raise ValueError('inbox receipt lacks its committed quarantine write')
                     written,fingerprint=committed
+                    if written['scope']!=batch['data'].get('scope','namespace'): raise ValueError('inbox scope differs from its manifest')
                     if any(data[field]!=written[field] for field in ('id','rev','sha256','state')) or fingerprint!=batch['data']['manifest'][data['index']-1]['sha256']: raise ValueError('inbox row differs from its manifest or committed write')
                     batch['seen'].add(data['index'])
                 else:

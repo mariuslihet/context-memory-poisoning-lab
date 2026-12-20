@@ -88,4 +88,12 @@ def audit_events(events):
     errors.extend(audit_denials(events))
     from .corpora import audit_events as audit_corpora
     errors.extend(audit_corpora(events))
+    from .exchange import audit_events as audit_exchange
+    errors.extend(audit_exchange(events))
+    from .profiles import audit_events as audit_profiles
+    errors.extend(audit_profiles(events))
+    from .source_evidence import audit_events as audit_sources
+    errors.extend(audit_sources(events))
+    from .rule_tests import audit_events as audit_rule_tests
+    errors.extend(audit_rule_tests(events))
     return errors

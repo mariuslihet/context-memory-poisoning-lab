@@ -4,6 +4,10 @@ For namespace holds, literal rule deployment, memory rescanning, lifetime caps,
 selective evidence sharing and conditional writes, see
 [Operator safety and evidence workflows](operator-workflows.md).
 
+[Data exchange and recoverable controls](data-exchange-controls.md) covers
+private packet intake, reviewed-input pins, encoded rule matching, recoverable
+namespace control profiles, actual-record rule assertions and source extraction.
+
 For explicit model-free quarantine, structured imports, grouped documents,
 incident evidence, exposure tracing, guarded deny plans, recovery inventory and
 URL host rules, see [Offline intake and investigations](offline-investigations.md).

@@ -5,6 +5,10 @@ memories and recorded events. They do not load a model, call a remote service or
 add dashboard pages. Run commands from the repository root; choose your own
 input files, namespace and identifiers.
 
+[Data exchange and recoverable controls](data-exchange-controls.md) adds packet
+intake, reviewed-input pins, private inbox scope, encoded rules, recoverable
+control deployment, real-record rule tests and source evidence extraction.
+
 ## Explicit quarantine intake
 
     $text = (Get-Content .\README.md)[4]

@@ -424,7 +424,7 @@ class Lab:
         from .policy import get as namespace_policy
         policy=namespace_policy(self,namespace)
         from .holds import get as namespace_hold
-        held='read' in namespace_hold(self,namespace)['blocked']
+        held='read' in namespace_hold(self,namespace)['effective_blocked']
         from .rules import get as namespace_rules, record_matches
         configured_rules=namespace_rules(self,namespace)
         from .lifetimes import caps

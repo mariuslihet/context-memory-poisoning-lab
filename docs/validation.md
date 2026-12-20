@@ -1,5 +1,86 @@
 # Validation record
 
+## 2026-12-20: exchange, rule gates and recoverable controls
+
+- Final full suite: **283 passed, one opt-in GPU test skipped**, in 68.06 seconds.
+  Command: `python -m pytest -q tests --basetemp data/test-dec20-final-ab` using
+  the selected Windows x64 Python 3.11 interpreter. No model was loaded or run.
+  Offline receipts retained `NOT_RUN`; genuine missing-model paths retained
+  `UNAVAILABLE`. No successful model verdicts were fabricated.
+- Reviewed-input pins passed actual file-change checks through the CLI. Inbox
+  and corpus content changed after preview was rejected before an intake intent,
+  including when the ledger head was unchanged. Restoring the exact reviewed
+  file allowed the pinned import. Existing unpinned and resumable workflows
+  remained compatible.
+- Private structured imports passed immutable scope/session checks, scoped
+  history/status and change-feed filtering. Packet consistency checks, retained
+  origin-to-local mappings, trust/state isolation, private-to-namespace refusal,
+  reserved inbox identity checks and repeated import recovery passed.
+- An actual packet worker process exited after committing its first memory.
+  Restart produced `INTERRUPTED`, required resupplied original input, resumed on
+  attempt two and reused that memory rather than replaying it. All destination
+  records stayed external and inactive.
+- Encoded rule tests cover Base64, hex, Unicode escapes, numeric HTML entities,
+  mixed percent quoting, two layers, document-sized tokens and UTF-16 surrogate
+  pairs. Coverage budgets are explicit and inspection omits decoded payloads.
+  Real README text and its actual URL paragraph were used for encoded checks.
+  Malformed UTF-8 percent input is reported as incomplete and conservatively
+  denied by a configured decoded rule, with an explicit incomplete reason.
+- Control profiles passed all four deployment steps, input/destination/head
+  pins, no-op recovery, administrative conflict detection and safe held
+  abandonment. Actual subprocesses exited after intent, policy commit and the
+  release step. Effective holds survived those windows. No false completion was
+  written after an intervening administrative change following the final step.
+  A separate real HTTP run restarted after two actual process exits, refused a
+  pending write, resumed a test-gated deployment after release, preserved an
+  administrative rule change, abandoned under a full hold and reflected a later
+  explicit release in the recovery inventory. Portable evidence still verified.
+- Pending deployments also block advisory reinspection before a model-facing
+  receipt. Portable profile export refuses to lose a pending deployment's
+  effective hold. Recovery inventory reports configured/effective holds
+  accurately after abandonment and a later explicit release.
+- Rule assertion suites passed current visible revision checks, actual declared
+  expectation comparison, private report scoping and optional deployment gates.
+  Failed expectations, changed cases, mismatched proposals and stale receipts
+  were refused before a control intent. Interrupted gated deployments recheck
+  their pinned cases. These results are deterministic assertions, not AI verdicts.
+- Source verification rejects invalid manifests, duplicate receipts, unrelated
+  chunk receipts and false completion. Actual source evidence passed captured
+  and current revision mapping, input/output offset checks, explicit partial
+  export, revocation retention, exclusive output creation and private visibility.
+  Malformed privacy headers produce a failed diagnostic without exposing version
+  metadata or permitting text materialization.
+- Actual CLI and local HTTP workflows exercised packet intake, private inboxes,
+  control export/deployment, real-record test gates and source evidence APIs.
+  A standalone client with site packages disabled read and uploaded a packet
+  without importing `memory_lab.store` or `blake3`.
+- All four original saved scenario reports and ten case ledgers reverified on
+  isolated copies. Ten real case packets imported as private untrusted evidence.
+  A control deployment and passing/failing rule gates used an actual imported
+  case; its memory state did not change. The previously cancelled scenario
+  remains incomplete.
+- Eight actual project documents produced **38 source chunks**, all audited and
+  extracted as stored evidence. A larger real background run used four saved
+  reports and four project documents: **137,913 input characters, 80 source
+  chunks and 186 ledger events**, completed in 24.506 seconds locally. Progress
+  was observed from zero through eight documents. Every record stayed inactive,
+  portable evidence verified and GPU state remained `not loaded`.
+- All **28 original files** checked, including the main SQLite/JSONL and existing
+  CUDA log, retained their hashes. Python syntax, all 18 new command help entries,
+  local documentation links and Git whitespace checks passed. No dashboard HTML,
+  JavaScript or stylesheet changed. HEAD remained `5821fbc`; no commit or push
+  was made.
+
+Local validation artifacts are excluded from Git:
+
+- `data/validation-dec20-real-110adde1/`
+- `data/validation-dec20-bulk-29cf64bc/`
+- `data/validation-dec20-pins-2820985a/`
+- `data/validation-dec20-recovery-68d54723/`
+
+See [Data exchange and recoverable controls](data-exchange-controls.md) for
+engine, CLI, Python and HTTP usage.
+
 ## 2026-12-19: offline application capabilities
 
 - Final full regression suite: **235 passed, one opt-in GPU test skipped** in

@@ -32,6 +32,12 @@ def _items(lab,namespace):
             if len(affected)>500: raise ValueError('Recovery impact exceeds 500 memories')
             result.append({'operation':kind+':'+item['batch'],'kind':kind,'namespace':namespace,'batch':item['batch'],'reason':item['reason'],
                            'affected':affected,'pending_ids':[] if item['complete'] else affected,'complete':item['complete'],'effective_deny':not item['complete'],'started':item['started']})
+    from .profiles import history as controls_history
+    from .holds import get as namespace_hold
+    current_blocked=namespace_hold(lab,namespace)['effective_blocked']
+    for item in controls_history(lab,namespace):
+        result.append({'operation':'controls:'+item['deployment_id'],'kind':'controls','namespace':namespace,'deployment_id':item['deployment_id'],'reason':item['reason'],
+                       'affected':[],'pending_ids':[],'complete':item['status']!='PENDING','status':item['status'],'effective_deny':bool(current_blocked),'effective_blocked':list(current_blocked),'started':item['started']})
     return result
 
 
@@ -50,6 +56,9 @@ def resume(lab,operation,expected_head,namespace='default'):
     if lab.verify()['head']!=expected_head: raise ValueError('Ledger changed; refresh the recovery inventory')
     item=next((x for x in _items(lab,namespace) if x['operation']==operation),None)
     if item is None: raise ValueError('Unknown recovery operation in this namespace')
+    if item['kind']=='controls':
+        from .profiles import resume as controls_resume
+        return {**controls_resume(lab,item['deployment_id'],expected_head,namespace),'operation':operation}
     if item['complete']: return {**item,'head':expected_head,'changed':[],'reused':True,'model_called':False}
     if item['kind']=='bulk':
         from .maintenance import bulk_resume

@@ -162,6 +162,8 @@ def reject(lab, mid, reason):
 def reinspect(lab, mid):
     lab.require_integrity()
     r=lab.get(mid)
+    from .holds import require as require_namespace
+    require_namespace(lab,r['namespace'],'read')
     if r["state"] not in {"QUARANTINED","BLOCKED","REJECTED"}:
         raise ValueError("Reinspection is only for quarantined, blocked or rejected records")
     facts=[{"key":p["key"],"text":p["text"][:300]} for p in lab.records() if p["namespace"]==r["namespace"] and p["state"]=="ACTIVE" and p["expires"]>time.time() and TRUST[p["trust"]]>=2 and (p["scope"]=="namespace" or p["session"]==r["session"])][:12]

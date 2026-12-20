@@ -5,6 +5,7 @@ flowchart TD
     U[Local operator or external memory text] --> Gate[Write gate: IDs, provenance, redaction, trust and TTL]
     Gate --> Review[Private llama.cpp CUDA inspector]
     Gate --> Offline[Explicit external quarantine intake: NOT_RUN]
+    Packet[Actual provenance capsule] -->|Verified consistency, external origin retained| Offline
     Offline --> Store
     Gate --> Policy[Deterministic policy kernel]
     Review -->|Advisory classification only| Policy
@@ -20,6 +21,11 @@ flowchart TD
     Audit --> Forensics[Snapshot, lineage, rollback, replay, metrics]
     Audit --> Cases[Revision-bound incident evidence and exposure tracing]
     Audit --> Recovery[Durable intake and restrictive cascade recovery]
+    Store --> Tests[Rule assertions on actual pinned revisions]
+    Tests -->|Optional successful receipt| Controls[Namespace control deployment]
+    Controls --> Freeze[Durable effective hold until completion]
+    Freeze --> Policy
+    Store --> Sources[Audited stored source evidence and offset maps]
 ```
 
 - **Operator boundary:** the local operator sets the input channel. External data and tool output never confer operator trust. Directly confirmed facts may supersede obsolete same-key facts without permitting a lower-trust overwrite.
@@ -39,5 +45,17 @@ gates precede cascades, and recovery finishes only restrictive state changes.
 New import, case and recovery receipts receive semantic checks as part of local
 and portable ledger verification. Literal URL host inspection performs no
 network operation; host rules use the existing deterministic policy gates.
+
+Control profiles apply under an effective namespace hold until their four
+durable steps and completion have been verified. A crash before a physical hold
+or after its release does not reopen content operations. Recovery checks current
+administrative revisions and any optional real-record test receipt. Abandonment
+retains a full configured hold. Advisory reinspection also respects read holds.
+
+Packet exchange never imports foreign trust, parent authority, active state or
+permissions. New local evidence is external and quarantined/blocked, with scoped
+origin mappings. Rule assertion reports compare declared expectations with
+actual stored input; source materialization returns captured text and maps,
+including explicit incompleteness and sanitization differences.
 
 See threat-model.md and feature-coverage.md for limits and controls.

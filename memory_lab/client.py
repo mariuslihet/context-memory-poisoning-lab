@@ -108,21 +108,84 @@ class Client:
     def inbox_plan(self,records):
         return self._request('/api/inbox-plan',{'records':records})
 
-    def inbox_import(self,records,import_id):
-        return self._request('/api/inbox-import',{'records':records,'import_id':import_id,'namespace':self.namespace,'session':self.session})
+    def packet_plan(self,bundle,scope='session'):
+        return self._request('/api/packet-plan',{'bundle':bundle,'namespace':self.namespace,'session':self.session,'scope':scope})
 
-    def inbox_submit(self,records,import_id):
-        return self.submit('inbox',{'records':records,'import_id':import_id,'namespace':self.namespace,'session':self.session})
+    def packet_import(self,bundle,exchange_id,scope='session',expected_manifest=None,expected_head=None,timeout=600):
+        payload={'bundle':bundle,'exchange_id':exchange_id,'namespace':self.namespace,'session':self.session,'scope':scope,'expected_manifest':expected_manifest,'expected_head':expected_head}
+        return self.wait(self.submit('exchange',payload)['id'],timeout=timeout)
 
-    def inbox_file(self,file,import_id):
+    def packet_file(self,file,exchange_id,**options):
+        from .intake_files import read_json
+        return self.packet_import(read_json(file),exchange_id,**options)
+
+    def packet_check(self,bundle,exchange_id):
+        return self._request('/api/packet-check',{'bundle':bundle,'exchange_id':exchange_id,'namespace':self.namespace,'session':self.session})
+
+    def packet_status(self,exchange_id):
+        return self._request('/api/packet-status?'+urllib.parse.urlencode({'exchange_id':exchange_id,'namespace':self.namespace,'session':self.session}))
+
+    def packet_intakes(self):
+        return self._request('/api/packet-intakes?'+urllib.parse.urlencode({'namespace':self.namespace,'session':self.session}))
+
+    def encoding_inspect(self,text,max_spans=256,max_decoded=65536):
+        return self._request('/api/encoding-inspect',{'text':text,'max_spans':max_spans,'max_decoded':max_decoded})
+
+    def controls(self):
+        return self._request('/api/controls?'+urllib.parse.urlencode({'namespace':self.namespace}))
+
+    def controls_plan(self,profile):
+        return self._request('/api/controls-plan',{'profile':profile,'namespace':self.namespace,'session':self.session})
+
+    def controls_deploy(self,profile,deployment_id,expected_head,expected_manifest,reason,test_receipt=None):
+        payload={'profile':profile,'deployment_id':deployment_id,'expected_head':expected_head,'expected_manifest':expected_manifest,'reason':reason,'namespace':self.namespace,'session':self.session}
+        if test_receipt is not None: payload['test_receipt']=test_receipt
+        return self._request('/api/controls-deploy',payload)
+
+    def rule_test(self,suite,persist=False):
+        if type(persist) is not bool: raise ValueError('persist must be boolean')
+        return self._request('/api/rule-test-run' if persist else '/api/rule-test-preview',{'suite':suite,'namespace':self.namespace,'session':self.session})
+
+    def controls_resume(self,deployment_id,expected_head):
+        return self._request('/api/controls-resume',{'deployment_id':deployment_id,'expected_head':expected_head,'namespace':self.namespace})
+
+    def controls_abandon(self,deployment_id,expected_head,reason):
+        return self._request('/api/controls-abandon',{'deployment_id':deployment_id,'expected_head':expected_head,'reason':reason,'namespace':self.namespace})
+
+    def controls_history(self):
+        return self._request('/api/controls-history?'+urllib.parse.urlencode({'namespace':self.namespace}))
+
+    def source_audit(self,source_id=None):
+        params={'namespace':self.namespace,'session':self.session}
+        if source_id is not None: params['source_id']=source_id
+        return self._request('/api/source-audit?'+urllib.parse.urlencode(params))
+
+    def source_evidence(self,source_id,version=None,allow_partial=False):
+        params={'namespace':self.namespace,'session':self.session,'source_id':source_id,'allow_partial':str(allow_partial).lower()}
+        if version is not None: params['version']=version
+        return self._request('/api/source-evidence?'+urllib.parse.urlencode(params))
+
+    def inbox_import(self,records,import_id,expected_manifest=None,scope='namespace'):
+        payload={'records':records,'import_id':import_id,'namespace':self.namespace,'session':self.session}
+        if expected_manifest is not None: payload['expected_manifest']=expected_manifest
+        if scope!='namespace': payload['scope']=scope
+        return self._request('/api/inbox-import',payload)
+
+    def inbox_submit(self,records,import_id,expected_manifest=None,scope='namespace'):
+        payload={'records':records,'import_id':import_id,'namespace':self.namespace,'session':self.session}
+        if expected_manifest is not None: payload['expected_manifest']=expected_manifest
+        if scope!='namespace': payload['scope']=scope
+        return self.submit('inbox',payload)
+
+    def inbox_file(self,file,import_id,expected_manifest=None,scope='namespace'):
         from .intake_files import read_inbox
-        return self.inbox_import(read_inbox(file),import_id)
+        return self.inbox_import(read_inbox(file),import_id,expected_manifest,scope)
 
     def inbox_history(self):
-        return self._request('/api/inbox-history?'+urllib.parse.urlencode({'namespace':self.namespace}))
+        return self._request('/api/inbox-history?'+urllib.parse.urlencode({'namespace':self.namespace,'session':self.session}))
 
     def inbox_status(self,import_id):
-        return self._request('/api/inbox-status?'+urllib.parse.urlencode({'namespace':self.namespace,'import_id':import_id}))
+        return self._request('/api/inbox-status?'+urllib.parse.urlencode({'namespace':self.namespace,'import_id':import_id,'session':self.session}))
 
     def incident_open(self,ids,title,note,case_id=None):
         return self._request('/api/incident-open',{'ids':ids,'title':title,'note':note,'case_id':case_id,'namespace':self.namespace,'session':self.session})
@@ -165,13 +228,14 @@ class Client:
     def corpus_plan(self,documents,corpus_id,chunk_size=1800):
         return self._request('/api/corpus-plan',{'documents':documents,'corpus_id':corpus_id,'namespace':self.namespace,'chunk_size':chunk_size})
 
-    def corpus_import(self,documents,corpus_id,chunk_size=1800,expected_head=None,timeout=600):
+    def corpus_import(self,documents,corpus_id,chunk_size=1800,expected_head=None,timeout=600,expected_manifest=None):
         payload={'documents':documents,'corpus_id':corpus_id,'namespace':self.namespace,'chunk_size':chunk_size,'expected_head':expected_head}
+        if expected_manifest is not None: payload['expected_manifest']=expected_manifest
         return self.wait(self.submit('corpus',payload)['id'],timeout=timeout)
 
-    def corpus_files(self,files,corpus_id,chunk_size=1800,expected_head=None,timeout=600):
+    def corpus_files(self,files,corpus_id,chunk_size=1800,expected_head=None,timeout=600,expected_manifest=None):
         from .textfiles import read_documents
-        return self.corpus_import(read_documents(files),corpus_id,chunk_size,expected_head,timeout)
+        return self.corpus_import(read_documents(files),corpus_id,chunk_size,expected_head,timeout,expected_manifest)
 
     def corpora(self):
         return self._request('/api/corpora?'+urllib.parse.urlencode({'namespace':self.namespace}))

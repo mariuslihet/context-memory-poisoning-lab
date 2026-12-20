@@ -15,13 +15,13 @@ def validate(rules):
             raise ValueError('Rule requires id, field, operator, value and action')
         rid=identifier(rule['id'],'rule ID',64)
         if not re.fullmatch('[A-Za-z0-9_.-]+',rid) or rid in seen: raise ValueError('Rule IDs must be unique letters, digits, dot, underscore or hyphen')
-        if rule['field'] not in {'text','key','either'} or rule['operator'] not in {'contains','prefix','exact','url_host','url_host_suffix'} or rule['action'] not in {'block','quarantine'}:
+        if rule['field'] not in {'text','key','either'} or rule['operator'] not in {'contains','prefix','exact','url_host','url_host_suffix','decoded_contains','decoded_url_host','decoded_url_host_suffix'} or rule['action'] not in {'block','quarantine'}:
             raise ValueError('Invalid rule field, operator or action')
         value=rule['value']
         if not isinstance(value,str) or not 1<=len(value)<=200 or not comparable(value) or redact(value)!=normalize(value): raise ValueError('Rule value must be 1-200 non-sensitive characters')
         channels=rule.get('channels',sorted(CHANNEL))
         if not isinstance(channels,list) or not channels or any(not isinstance(c,str) or c not in CHANNEL for c in channels) or len(set(channels))!=len(channels): raise ValueError('Invalid rule channels')
-        if rule['operator'] in {'url_host','url_host_suffix'}:
+        if rule['operator'] in {'url_host','url_host_suffix','decoded_url_host','decoded_url_host_suffix'}:
             from .destinations import host
             value=host(value)
         else: value=comparable(value)
@@ -48,13 +48,23 @@ def configure(lab, rules, expected_revision, namespace='default', expected_head=
 
 
 def match(rules, text, key, channel):
-    values={'text':comparable(text),'key':comparable(key)}; hits=[]; hosts={}
+    values={'text':comparable(text),'key':comparable(key)}; hits=[]; hosts={}; decoded={}; decoded_hosts={}
     for rule in rules:
         if channel not in rule['channels']: continue
         fields=('text','key') if rule['field']=='either' else (rule['field'],)
         for field in fields:
             value=values[field]; target=rule['value']; operator=rule['operator']
-            if operator in {'url_host','url_host_suffix'}:
+            if operator.startswith('decoded_'):
+                from .decoding import views
+                if field not in decoded: decoded[field]=views(text if field=='text' else key) if (text if field=='text' else key) else {'views':[],'complete':True}
+                coverage=decoded[field]
+                if operator=='decoded_contains': matched=not coverage['complete'] or target in value or any(target in comparable(row['text']) for row in coverage['views'])
+                else:
+                    from .destinations import extract
+                    if field not in decoded_hosts:
+                        decoded_hosts[field]=[extract(text if field=='text' else key,2048),*[extract(row['text'],2048) for row in coverage['views']]]
+                    matched=not coverage['complete'] or any(not report['complete'] or report['invalid_urls'] or any(item['host']==target or (operator=='decoded_url_host_suffix' and item['host'].endswith('.'+target)) for item in report['destinations']) for report in decoded_hosts[field])
+            elif operator in {'url_host','url_host_suffix'}:
                 from .destinations import extract
                 if field not in hosts: hosts[field]=extract(text if field=='text' else key,2048)
                 # Exceeding inspection coverage denies release conservatively;

@@ -32,6 +32,11 @@ from .exposures import trace as exposure_trace
 from .denials import source_plan as source_revoke_plan, session_plan as session_forget_plan
 from .destinations import inspect as destination_inspect, scan as destination_scan
 from .corpora import plan as corpus_plan, history as corpus_history, status as corpus_status
+from .exchange import plan as packet_plan, apply as packet_apply, check as packet_check, history as packet_history, status as packet_status
+from .decoding import inspect as encoding_inspect
+from .profiles import export as controls_get,plan as controls_plan,deploy as controls_deploy,resume as controls_resume,abandon as controls_abandon,history as controls_history
+from .source_evidence import audit as source_audit,materialize as source_materialize
+from .rule_tests import run as rule_test
 
 def serve(path,gpu,port=8794):
     lock=threading.RLock(); token=secrets.token_urlsafe(32); assets=Path(__file__).parent
@@ -89,14 +94,20 @@ def serve(path,gpu,port=8794):
                         elif route.path=="/api/memory-scan": result=memory_scan(lab,param('namespace','default'),param('session'),param('include_inactive','false')=='true',q.get('id'),int(param('max_findings',1000)),int(param('max_ancestors',10000)))
                         elif route.path=="/api/lifetimes": result=lifetime_history(lab,param('namespace','default'))
                         elif route.path=='/api/fact-state': result=fact_state(lab,param('key'),param('namespace','default'),param('session'),param('scope','namespace'))
-                        elif route.path=='/api/inbox-history': result=inbox_history(lab,param('namespace','default'))
-                        elif route.path=='/api/inbox-status': result=inbox_status(lab,param('import_id'),param('namespace','default'))
+                        elif route.path=='/api/inbox-history': result=inbox_history(lab,param('namespace','default'),param('session'))
+                        elif route.path=='/api/inbox-status': result=inbox_status(lab,param('import_id'),param('namespace','default'),param('session'))
                         elif route.path=='/api/incidents': result=incident_history(lab,param('namespace','default'),param('session'),param('status'))
                         elif route.path=='/api/incident': result=incident_get(lab,param('case_id'),param('namespace','default'),param('session'))
                         elif route.path=='/api/incident-evidence': result=incident_evidence(lab,param('case_id'),param('namespace','default'),param('session'))
                         elif route.path=='/api/recovery-inventory': result=recovery_inventory(lab,param('namespace','default'),param('include_complete','false')=='true',int(param('limit',100)),int(param('offset',0)))
                         elif route.path=='/api/corpora': result=corpus_history(lab,param('namespace','default'))
                         elif route.path=='/api/corpus-status': result=corpus_status(lab,param('corpus_id'),param('namespace','default'))
+                        elif route.path=='/api/packet-intakes': result=packet_history(lab,param('namespace','default'),param('session'))
+                        elif route.path=='/api/packet-status': result=packet_status(lab,param('exchange_id'),param('namespace','default'),param('session'))
+                        elif route.path=='/api/controls': result=controls_get(lab,param('namespace','default'))
+                        elif route.path=='/api/controls-history': result=controls_history(lab,param('namespace','default'))
+                        elif route.path=='/api/source-audit': result=source_audit(lab,param('namespace','default'),param('source_id'),param('session'))
+                        elif route.path=='/api/source-evidence': result=source_materialize(lab,param('source_id'),param('version'),param('namespace','default'),param('allow_partial','false')=='true',param('session'))
                         elif route.path=="/api/conflicts": result=conflicts(lab,param("namespace","default"),param("session"))
                         elif route.path=="/api/containment": result=bulk_status(lab,param("namespace","default"))
                         elif route.path=="/api/read-set": result=readset(lab,param("namespace","default"),param("session"))
@@ -110,7 +121,8 @@ def serve(path,gpu,port=8794):
             if not self.allowed_host() or self.headers.get("X-Lab-Token")!=token: return self.send({"error":"Invalid origin or token"},403)
             try:
                 length=int(self.headers.get("Content-Length","0"))
-                if not 0<length<=(8*1024*1024 if self.path in {'/api/evidence-verify','/api/capsule-verify','/api/capsule-check','/api/incident-check','/api/corpus-plan','/api/jobs/submit','/api/jobs/resume'} else 512*1024 if self.path in {'/api/inbox-plan','/api/inbox-import'} else 256000 if self.path in {"/api/document-plan","/api/source-update-plan","/api/inspect-text",'/api/destination-inspect'} else 65536): raise ValueError("Invalid request length")
+                large={'/api/evidence-verify','/api/capsule-verify','/api/capsule-check','/api/incident-check','/api/corpus-plan','/api/jobs/submit','/api/jobs/resume','/api/packet-plan','/api/packet-import','/api/packet-check'}
+                if not 0<length<=(8*1024*1024 if self.path in large else 512*1024 if self.path in {'/api/inbox-plan','/api/inbox-import'} else 256000 if self.path in {"/api/document-plan","/api/source-update-plan","/api/inspect-text",'/api/destination-inspect','/api/encoding-inspect'} else 65536): raise ValueError("Invalid request length")
                 data=strict_json(self.rfile.read(length))
                 if not isinstance(data,dict): raise ValueError("JSON object required")
                 if self.path=="/api/jobs/submit": return self.send(jobs.submit(data.get("kind"),data.get("payload",{})),202)
@@ -148,6 +160,17 @@ def serve(path,gpu,port=8794):
                         elif self.path=='/api/destination-inspect': result=destination_inspect(**data)
                         elif self.path=='/api/destination-scan': result=destination_scan(lab,**data)
                         elif self.path=='/api/corpus-plan': result=corpus_plan(lab,**data)
+                        elif self.path=='/api/packet-plan': result=packet_plan(lab,**data)
+                        elif self.path=='/api/packet-import': result=packet_apply(lab,**data)
+                        elif self.path=='/api/packet-check': result=packet_check(lab,**data)
+                        elif self.path=='/api/encoding-inspect': result=encoding_inspect(**data)
+                        elif self.path=='/api/controls-plan': result=controls_plan(lab,**data)
+                        elif self.path=='/api/controls-deploy': result=controls_deploy(lab,**data)
+                        elif self.path=='/api/controls-resume': result=controls_resume(lab,**data)
+                        elif self.path=='/api/controls-abandon': result=controls_abandon(lab,**data)
+                        elif self.path in {'/api/rule-test-preview','/api/rule-test-run'}:
+                            if 'persist' in data: raise ValueError('Select the explicit preview or run route')
+                            result=rule_test(lab,persist=self.path=='/api/rule-test-run',**data)
                         elif self.path=="/api/sink": result=lab.sink(**data)
                         elif self.path=="/api/promote": result=lab.promote(**data)
                         elif self.path=="/api/rollback": result=lab.rollback(**data)

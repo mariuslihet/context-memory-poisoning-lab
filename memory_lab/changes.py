@@ -16,6 +16,9 @@ CONTROL_FIELDS={
     'incident_open':('case_id','revision'), 'incident_update':('case_id','revision','status'),
     'cascade_complete':('operation','intent_seq','intent_hash','changed'),
     'corpus_begin':('corpus_id','sha256'), 'corpus_document':('corpus_id','index','source_id','version','chunks'), 'corpus_complete':('corpus_id','total'),
+    'exchange_begin':('exchange_id','manifest'), 'exchange_complete':('exchange_id','import_id','total'),
+    'controls_begin':('deployment_id','sha256'), 'controls_step':('deployment_id','index','name','state_sha256'), 'controls_complete':('deployment_id','sha256'), 'controls_abandon':('deployment_id',),
+    'rule_test':('sha256','rules_sha256','passed'),
 }
 
 
@@ -33,6 +36,8 @@ def changes(lab, namespace='default', session=None, cursor=None, limit=100, incl
         expected=events[after-1]['hash'] if after else '0'*64
         if cursor['hash']!=expected: raise ValueError('Change cursor no longer matches the ledger history')
     case_sessions={(e['data']['namespace'],e['data']['case_id']):e['data']['session'] for e in events if e['kind']=='incident_open'}
+    private_inboxes={(e['data']['namespace'],e['data']['import_id']):e['data']['session'] for e in events if e['kind']=='inbox_begin' and e['data'].get('scope')=='session'}
+    private_exchanges={(e['data']['namespace'],e['data']['exchange_id']):e['data']['session'] for e in events if e['kind']=='exchange_begin' and e['data']['scope']=='session'}
     output=[]; scanned=0; position=after
     for event in events[after:after+2000]:
         position=event['seq']; scanned+=1
@@ -47,6 +52,9 @@ def changes(lab, namespace='default', session=None, cursor=None, limit=100, incl
         elif not r and event['kind'] in CONTROL_FIELDS and data.get('namespace')==namespace:
             # Session lifecycle metadata is visible only to that session.
             if event['kind'].startswith('session_') and data.get('session')!=session: continue
+            if event['kind'].startswith('inbox_') and (namespace,data.get('import_id')) in private_inboxes and private_inboxes[(namespace,data['import_id'])]!=session: continue
+            if event['kind'].startswith('exchange_') and (namespace,data.get('exchange_id')) in private_exchanges and private_exchanges[(namespace,data['exchange_id'])]!=session: continue
+            if event['kind']=='rule_test' and data.get('session') is not None and data['session']!=session: continue
             if event['kind'].startswith('incident_'):
                 private=case_sessions.get((namespace,data.get('case_id')))
                 if private is not None and private!=session: continue

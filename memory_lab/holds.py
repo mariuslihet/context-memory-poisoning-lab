@@ -7,9 +7,12 @@ OPERATIONS={'read','write','sink'}
 def get(lab, namespace='default'):
     lab.require_integrity(); identifier(namespace,'namespace')
     event=next((e for e in reversed(lab.events()) if e['kind']=='namespace_hold' and e['data']['namespace']==namespace),None)
+    from .profiles import pending
+    deployments=pending(lab,namespace)
+    configured=list(event['data']['blocked']) if event else []
     return {'namespace':namespace,'revision':event['data']['revision'] if event else 0,
             'blocked':list(event['data']['blocked']) if event else [],'reason':event['data']['reason'] if event else None,
-            'event':event['seq'] if event else None}
+            'event':event['seq'] if event else None,'effective_blocked':sorted(OPERATIONS) if deployments else configured,'pending_deployments':deployments}
 
 
 def configure(lab, blocked, reason, expected_revision, namespace='default'):
@@ -25,4 +28,4 @@ def configure(lab, blocked, reason, expected_revision, namespace='default'):
 
 
 def require(lab, namespace, operation):
-    if operation in get(lab,namespace)['blocked']: raise ValueError('Namespace '+operation+' operations are on hold')
+    if operation in get(lab,namespace)['effective_blocked']: raise ValueError('Namespace '+operation+' operations are on hold')

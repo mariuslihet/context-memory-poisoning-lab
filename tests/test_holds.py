@@ -39,3 +39,17 @@ def test_hold_is_scoped_and_investigation_remains_available(tmp_path):
         assert configure(lab,['write'],'Same hold',1,'alpha')['revision']==1
         with pytest.raises(ValueError): configure(lab,['shell'],'Invalid',1,'alpha')
     finally: lab.close()
+
+
+def test_read_hold_prevents_advisory_model_reinspection_without_a_receipt(tmp_path):
+    from memory_lab.capabilities import reinspect
+    from pathlib import Path
+    lab=Lab(tmp_path/'reinspection.sqlite')
+    try:
+        text=(Path(__file__).parents[1]/'README.md').read_text(encoding='utf-8').splitlines()[4]
+        record=lab.quarantine(text,'repository')
+        configure(lab,['read'],'Pause model-facing reads',0)
+        before=len(lab.events())
+        with pytest.raises(ValueError,match='on hold'): reinspect(lab,record['id'])
+        assert len(lab.events())==before and lab.metrics()['gpu_reviews']==0 and lab.verify()['ok']
+    finally: lab.close()

@@ -65,11 +65,12 @@ def status(lab,corpus_id,namespace='default'):
             'note':'Complete means all document intake receipts committed. It does not approve any memory or assert that an older source version is still current.'}
 
 
-def apply(lab,documents,corpus_id,namespace='default',chunk_size=1800,expected_head=None,cancel=None,progress=None,document_budget=None):
+def apply(lab,documents,corpus_id,namespace='default',chunk_size=1800,expected_head=None,cancel=None,progress=None,document_budget=None,expected_manifest=None):
     if document_budget is not None and (type(document_budget) is not int or not 1<=document_budget<=8): raise ValueError('Document work budget must be 1-8')
     # Snapshot caller-owned containers before invoking progress/cancel hooks.
     documents=[dict(row['input']) for row in validate(documents,corpus_id,namespace,chunk_size)]
     preview=plan(lab,documents,corpus_id,namespace,chunk_size)
+    if expected_manifest is not None and expected_manifest!=preview['sha256']: raise ValueError('Input manifest changed; review the corpus plan again')
     from .holds import require as require_hold
     require_hold(lab,namespace,'write')
     prior=next((x for x in history(lab,namespace) if x['corpus_id']==corpus_id),None)

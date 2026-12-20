@@ -34,6 +34,12 @@ from .exposures import trace as exposure_trace
 from .denials import source_plan as source_revoke_plan, session_plan as session_forget_plan
 from .destinations import inspect as destination_inspect, scan as destination_scan
 from .corpora import read_files as corpus_read, plan as corpus_plan, apply as corpus_apply, history as corpus_history, status as corpus_status
+from .exchange import read as packet_read, plan as packet_plan, apply as packet_apply, check as packet_check, history as packet_history, status as packet_status
+from .decoding import inspect as encoding_inspect
+from .profiles import export as controls_get,write as controls_write,plan as controls_plan,deploy as controls_deploy,resume as controls_resume,abandon as controls_abandon,history as controls_history
+from .intake_files import read_json
+from .source_evidence import audit as source_audit,materialize as source_materialize,write as source_extract
+from .rule_tests import run as rule_test
 
 def main():
     parser=argparse.ArgumentParser(description="Context / Memory Poisoning Lab")
@@ -49,8 +55,12 @@ def main():
     for name in ('inbox-plan','inbox-import'):
         s=sub.add_parser(name); s.add_argument('file')
         if name=='inbox-import': s.add_argument('--import-id',required=True); s.add_argument('--namespace',default='default'); s.add_argument('--session')
+        if name=='inbox-import': s.add_argument('--expected-manifest')
+        if name=='inbox-import': s.add_argument('--scope',choices=['namespace','session'],default='namespace')
     s=sub.add_parser('inbox-history'); s.add_argument('--namespace',default='default')
+    s.add_argument('--session')
     s=sub.add_parser('inbox-status'); s.add_argument('import_id'); s.add_argument('--namespace',default='default')
+    s.add_argument('--session')
     r=sub.add_parser("query"); r.add_argument("query"); r.add_argument("--context-chars",type=int,default=6000); r.add_argument("--limit",type=int,default=8)
     r=sub.add_parser("sink"); r.add_argument("ids",nargs="+")
     for name in ("lineage","history","rollback","promote"):
@@ -139,8 +149,36 @@ def main():
     for name in ('corpus-plan','corpus-import'):
         s=sub.add_parser(name); s.add_argument('files',nargs='+'); s.add_argument('--corpus-id',required=True); s.add_argument('--namespace',default='default'); s.add_argument('--chunk-size',type=int,default=1800)
         if name=='corpus-import': s.add_argument('--expected-head')
+        if name=='corpus-import': s.add_argument('--expected-manifest')
     s=sub.add_parser('corpora'); s.add_argument('--namespace',default='default')
     s=sub.add_parser('corpus-status'); s.add_argument('corpus_id'); s.add_argument('--namespace',default='default')
+    for name in ('packet-plan','packet-import','packet-check'):
+        s=sub.add_parser(name); s.add_argument('file'); s.add_argument('--namespace',default='default'); s.add_argument('--session')
+        if name!='packet-plan': s.add_argument('--exchange-id',required=True)
+        if name!='packet-check': s.add_argument('--scope',choices=['namespace','session'],default='session')
+        if name=='packet-import': s.add_argument('--expected-manifest'); s.add_argument('--expected-head')
+    for name in ('packet-intakes','packet-status'):
+        s=sub.add_parser(name); s.add_argument('--namespace',default='default'); s.add_argument('--session')
+        if name=='packet-status': s.add_argument('exchange_id')
+    s=sub.add_parser('encoding-inspect'); s.add_argument('file'); s.add_argument('--max-spans',type=int,default=256); s.add_argument('--max-decoded',type=int,default=65536)
+    for name in ('controls','controls-history'):
+        s=sub.add_parser(name); s.add_argument('--namespace',default='default')
+    s=sub.add_parser('controls-export'); s.add_argument('output'); s.add_argument('--namespace',default='default')
+    for name in ('controls-plan','controls-deploy'):
+        s=sub.add_parser(name); s.add_argument('file'); s.add_argument('--namespace',default='default'); s.add_argument('--session')
+        if name=='controls-deploy': s.add_argument('--deployment-id',required=True); s.add_argument('--expected-head',required=True); s.add_argument('--expected-manifest',required=True); s.add_argument('--reason',required=True)
+        if name=='controls-deploy': s.add_argument('--test-seq',type=int); s.add_argument('--test-hash')
+    for name in ('controls-resume','controls-abandon'):
+        s=sub.add_parser(name); s.add_argument('deployment_id'); s.add_argument('--expected-head',required=True); s.add_argument('--namespace',default='default')
+        if name=='controls-abandon': s.add_argument('--reason',required=True)
+    s=sub.add_parser('source-audit'); s.add_argument('--namespace',default='default'); s.add_argument('--source-id')
+    s.add_argument('--session')
+    for name in ('source-materialize','source-extract'):
+        s=sub.add_parser(name); s.add_argument('source_id'); s.add_argument('--namespace',default='default'); s.add_argument('--version'); s.add_argument('--allow-partial',action='store_true')
+        s.add_argument('--session')
+        if name=='source-extract': s.add_argument('--output',required=True)
+    for name in ('rule-test-preview','rule-test-run'):
+        s=sub.add_parser(name); s.add_argument('file'); s.add_argument('--namespace',default='default'); s.add_argument('--session')
     args=parser.parse_args(); gpu=GPU(args.manifest,Path(args.db).parent)
     try:
         if args.cmd=="serve": serve(args.db,gpu,args.port); return 0
@@ -154,6 +192,7 @@ def main():
         elif args.cmd=='capsule-verify': result=capsule_verify_file(args.file,args.key_file)
         elif args.cmd=='inbox-plan': result=inbox_plan(inbox_read(args.file))
         elif args.cmd=='destination-inspect': result=destination_inspect(read_document(args.file))
+        elif args.cmd=='encoding-inspect': result=encoding_inspect(read_document(args.file),args.max_spans,args.max_decoded)
         elif args.cmd in {"test-plan","test-run"}:
             config_path=Path(args.file)
             if config_path.stat().st_size>65536: raise ValueError("Test setup exceeds 64 KB")
@@ -187,11 +226,23 @@ def main():
                 operations.update({'source-revoke-plan':source_revoke_plan,'session-forget-plan':session_forget_plan})
                 operations['destination-scan']=destination_scan
                 operations.update({'corpora':corpus_history,'corpus-status':corpus_status})
+                operations.update({'packet-intakes':packet_history,'packet-status':packet_status})
+                operations.update({'controls':controls_get,'controls-history':controls_history,'controls-export':controls_write,'controls-resume':controls_resume,'controls-abandon':controls_abandon})
+                operations.update({'source-audit':source_audit,'source-materialize':source_materialize,'source-extract':source_extract})
                 if args.cmd in {"ingest","source-update-plan"}:
                     kwargs["text"]=read_document(kwargs.pop("file"))
                     if kwargs.get('expected_version')=='new': kwargs['expected_version']=None
                     result=(ingest if args.cmd=='ingest' else update_plan)(lab,**kwargs)
                 elif args.cmd=='inbox-import': result=inbox_apply(lab,inbox_read(kwargs.pop('file')),**kwargs)
+                elif args.cmd in {'packet-plan','packet-import','packet-check'}:
+                    result={'packet-plan':packet_plan,'packet-import':packet_apply,'packet-check':packet_check}[args.cmd](lab,packet_read(kwargs.pop('file')),**kwargs)
+                elif args.cmd in {'controls-plan','controls-deploy'}:
+                    if args.cmd=='controls-deploy':
+                        seq=kwargs.pop('test_seq'); token=kwargs.pop('test_hash')
+                        if (seq is None)!=(token is None): raise ValueError('Supply both --test-seq and --test-hash')
+                        if seq is not None: kwargs['test_receipt']={'seq':seq,'hash':token}
+                    result=(controls_plan if args.cmd=='controls-plan' else controls_deploy)(lab,read_json(kwargs.pop('file'),65536),**kwargs)
+                elif args.cmd in {'rule-test-preview','rule-test-run'}: result=rule_test(lab,read_json(kwargs.pop('file'),65536),persist=args.cmd=='rule-test-run',**kwargs)
                 elif args.cmd in {'corpus-plan','corpus-import'}: result=(corpus_plan if args.cmd=='corpus-plan' else corpus_apply)(lab,corpus_read(kwargs.pop('files')),**kwargs)
                 elif args.cmd=='quarantine': result=lab.quarantine(**kwargs)
                 elif args.cmd=='source-diff': result=version_diff(lab,**kwargs)

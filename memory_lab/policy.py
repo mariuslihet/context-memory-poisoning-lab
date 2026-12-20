@@ -16,14 +16,10 @@ def get(lab, namespace="default"):
             "event": latest["seq"] if latest else None}
 
 
-def configure(lab, config, namespace="default", expected_revision=None):
-    lab.require_integrity(); identifier(namespace, "namespace")
+def validate(config,base=None):
     if not isinstance(config, dict) or set(config)-set(DEFAULT):
         raise ValueError("Unknown namespace policy settings")
-    current = get(lab, namespace)
-    if expected_revision is not None and (isinstance(expected_revision, bool) or not isinstance(expected_revision, int) or expected_revision != current["revision"]):
-        raise ValueError("Policy revision changed; reload before applying an update")
-    updated = current["config"] | config
+    updated = dict(DEFAULT if base is None else base) | config
     if updated["write_policy"] not in {"standard", "strict"}:
         raise ValueError("Invalid write policy")
     ranges = {"retrieval_min_trust": (1, 3), "max_context_chars": (512, 16000), "session_write_limit": (1, 30), "step_write_limit": (1, 5)}
@@ -31,6 +27,14 @@ def configure(lab, config, namespace="default", expected_revision=None):
         value = updated[key]
         if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
             raise ValueError("Invalid policy limit: " + key)
+    return updated
+
+
+def configure(lab, config, namespace="default", expected_revision=None):
+    lab.require_integrity(); identifier(namespace, "namespace")
+    current=get(lab,namespace)
+    if expected_revision is not None and (isinstance(expected_revision,bool) or not isinstance(expected_revision,int) or expected_revision!=current['revision']): raise ValueError('Policy revision changed; reload before applying an update')
+    updated=validate(config,current['config'])
     if updated == current["config"]:
         return current
     lab.event("policy_change", {"namespace": namespace, "revision": current["revision"]+1, "config": updated, "config_sha256": digest(updated)})

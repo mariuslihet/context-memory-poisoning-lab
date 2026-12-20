@@ -8,6 +8,9 @@ from memory_lab.store import Lab,digest
     ('rules_change',{'namespace':'default','revision':1,'rules':[],'sha256':'0'*64}),
     ('lifetime_complete',{'batch':'missing','namespace':'default','changed':0}),
     ('document_denied',{'namespace':'default','source_id':'source','version':'0'*64,'rules_revision':0,'matches':[{'id':'missing','action':'block','field':'text'}]}),
+    ('policy_change',{'namespace':'default','revision':True,'config':{},'config_sha256':'0'*64}),
+    ('controls_complete',{'namespace':'default','deployment_id':'missing','sha256':'0'*64}),
+    ('exchange_complete',{'namespace':'default','exchange_id':'missing','import_id':'missing','total':1}),
 ])
 def test_hash_valid_control_events_must_also_be_semantically_valid(tmp_path,kind,data):
     lab=Lab(tmp_path/'control.sqlite')

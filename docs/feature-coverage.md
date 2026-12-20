@@ -45,6 +45,23 @@ Tests exercise actual subprocess termination, SQLite and JSONL files, loopback
 HTTP, CLI launchers, durable jobs and real repository text. They do not fabricate
 successful GPU reviews. Opt-in GPU tests continue to use the real pinned model.
 
+## Additional exchange and control capabilities
+
+See [Data exchange and recoverable controls](data-exchange-controls.md) for the
+additional model-free engine, CLI and API workflows:
+
+| Capability | Enforcement and evidence |
+|---|---|
+| Reviewed-input pins | Inbox/corpus manifests reject changed input before intake, independently of local head conditions. |
+| Scoped packet exchange | Verified actual capsules become external private quarantine records; foreign authority is retained only as origin metadata. |
+| Encoded literal rules | Bounded plaintext/two-layer matching, whole document-sized tokens, explicit coverage limits and no decoded-payload disclosure. |
+| Recoverable control profiles | Durable effective hold, four verified steps, administrative conflict detection and safe held abandonment. |
+| Real-record rule assertions | Pinned current revisions, actual expected/matched comparisons, persisted results and optional deployment gates. |
+| Source evidence | Manifest/receipt completeness checks, explicit partial materialization and revision/offset maps of actual stored text. |
+
+These additions preserve original record states and trust. They do not generate
+model approvals or replace the pinned CUDA path for ordinary reviewed operations.
+
 ## Important limitations
 
 - Semantic collision detection is exact-key plus advisory model classification, not a fully general semantic index.

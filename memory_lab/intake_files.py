@@ -23,6 +23,13 @@ def _constant(value): raise ValueError('Non-finite JSON number: '+value)
 def loads(text): return json.loads(text,object_pairs_hook=_object,parse_constant=_constant)
 
 
+def read_json(file,maximum=8*1024*1024):
+    if type(maximum) is not int or not 1<=maximum<=8*1024*1024: raise ValueError('Invalid JSON file limit')
+    with Path(file).open('rb') as stream: raw=stream.read(maximum+1)
+    if len(raw)>maximum: raise ValueError('JSON file exceeds its byte limit')
+    return loads(raw.decode('utf-8-sig'))
+
+
 def validate_basic(records):
     if not isinstance(records,list) or not 1<=len(records)<=16: raise ValueError('Supply 1-16 external records')
     result=[]

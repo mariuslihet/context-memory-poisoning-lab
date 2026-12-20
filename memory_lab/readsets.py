@@ -40,7 +40,7 @@ def check_references(lab, refs, namespace, session):
     lifetime_caps=caps(lab)
     failures=[]; now=time.time()
     from .holds import get as namespace_hold
-    if 'read' in namespace_hold(lab,namespace)['blocked']:
+    if 'read' in namespace_hold(lab,namespace)['effective_blocked']:
         failures.append({'reasons':['namespace read hold']})
     for ref in refs:
         r=lab.get(ref['id']); reasons=[]

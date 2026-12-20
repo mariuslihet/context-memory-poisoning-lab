@@ -12,7 +12,7 @@ from .store import Lab, digest, redact
 
 ACTIVE = {"QUEUED", "RUNNING"}
 TERMINAL = {"DONE", "PARTIAL", "FAILED", "CANCELLED", "INTERRUPTED"}
-KINDS={'scenario','ingest','inbox','corpus','batch','demo','evaluate','preflight','write','retrieve','reinspect','gpu-check','manifest-check'}
+KINDS={'scenario','ingest','inbox','corpus','exchange','batch','demo','evaluate','preflight','write','retrieve','reinspect','gpu-check','manifest-check'}
 
 
 def validate_receipt(job, prior=None):
@@ -42,7 +42,7 @@ def validate_receipt(job, prior=None):
     if prior:
         if any(job[k]!=prior[k] for k in ('id','kind','created','input_fingerprint')): raise ValueError('Immutable job identity changed')
         if job['attempt']!=prior['attempt']:
-            if not (job['attempt']==prior['attempt']+1 and job['status']=='QUEUED' and prior['status'] in {'PARTIAL','FAILED','INTERRUPTED','CANCELLED'} and job['kind'] in {'ingest','batch','inbox','corpus'}):
+            if not (job['attempt']==prior['attempt']+1 and job['status']=='QUEUED' and prior['status'] in {'PARTIAL','FAILED','INTERRUPTED','CANCELLED'} and job['kind'] in {'ingest','batch','inbox','corpus','exchange'}):
                 raise ValueError('Invalid job resume attempt')
     elif job['attempt']!=1 or job['status']!='QUEUED': raise ValueError('Job history must start with its first queued receipt')
 
